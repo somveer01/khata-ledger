@@ -120,10 +120,10 @@ export const GoogleDriveBackupService = {
         now.getMinutes()
       ).padStart(2, '0')}`;
       const safeName = (biz.name || 'Shop').replace(/[^a-zA-Z0-9\u0900-\u097F_-]/g, '_');
-      const emailTag = (biz as any).ownerEmail
-        ? `_${String((biz as any).ownerEmail).split('@')[0].replace(/[^a-zA-Z0-9_-]/g, '_')}`
-        : '';
-      const fileName = `KhataBook_${safeName}${emailTag}_${stamp}.json`;
+      const parsedPayload = JSON.parse(json);
+      const loginEmail = parsedPayload.ownerEmail || (biz as any).ownerEmail || biz.id;
+      const emailTag = String(loginEmail).replace(/[^a-zA-Z0-9._-]/g, '_');
+      const fileName = `KhataBook_${safeName}_${emailTag}_${stamp}.json`;
 
       const res = await fetch(url, {
         method: 'POST',
@@ -243,7 +243,7 @@ export const GoogleDriveBackupService = {
   async fetchDriveBackupContent(fileId: string, businessId?: string): Promise<{
     success: boolean;
     jsonText?: string;
-    shopsInFile?: Array<{ id: string; name: string; customers: number; transactions: number }>;
+    shopsInFile?: Array<{ id: string; name: string; email?: string; customers: number; transactions: number }>;
     isMaster?: boolean;
     error?: string;
   }> {
@@ -273,7 +273,7 @@ export const GoogleDriveBackupService = {
       }
 
       const parsedBackup = JSON.parse(jsonText);
-      const shopsInFile: Array<{ id: string; name: string; customers: number; transactions: number }> = [];
+      const shopsInFile: Array<{ id: string; name: string; email?: string; customers: number; transactions: number }> = [];
       let isMaster = false;
 
       if (parsedBackup.version === 2 && Array.isArray(parsedBackup.shops)) {
@@ -283,6 +283,7 @@ export const GoogleDriveBackupService = {
             shopsInFile.push({
               id: s.business.id,
               name: s.business.name || s.business.id,
+              email: s.business.ownerEmail || s.business.id,
               customers: Array.isArray(s.data?.customers) ? s.data.customers.length : 0,
               transactions: Array.isArray(s.data?.transactions) ? s.data.transactions.length : 0,
             });
@@ -292,6 +293,7 @@ export const GoogleDriveBackupService = {
         shopsInFile.push({
           id: parsedBackup.businessId,
           name: parsedBackup.businessName || parsedBackup.businessId,
+          email: parsedBackup.ownerEmail || parsedBackup.businessId,
           customers: Array.isArray(parsedBackup.data.customers) ? parsedBackup.data.customers.length : 0,
           transactions: Array.isArray(parsedBackup.data.transactions) ? parsedBackup.data.transactions.length : 0,
         });

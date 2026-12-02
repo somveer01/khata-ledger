@@ -8,6 +8,7 @@ import { DataRepository } from './db';
 import { db, isFirebaseConfigured } from './firebase';
 import { toRupees } from '../utils/money';
 import { Business } from '../types';
+import { LEGACY_BUSINESS_ID, LEGACY_OWNER_EMAIL } from '../utils/tenant';
 
 const GDRIVE_LINK_KEY = (businessId: string) => `@khata_gdrive_link_${businessId}`;
 
@@ -31,6 +32,7 @@ export interface FullBackupPayload {
   exportedAt: string;
   businessId: string;
   businessName: string;
+  ownerEmail?: string;
   data: ShopBackupData;
 }
 
@@ -140,11 +142,20 @@ export const BackupService = {
       DataRepository.getDailyCashClosings(biz.id),
     ]);
 
+    const loginEmail =
+      biz.ownerEmail ||
+      (biz.id === LEGACY_BUSINESS_ID
+        ? LEGACY_OWNER_EMAIL
+        : biz.id.startsWith('biz_')
+        ? biz.id.slice(4).replace(/_([a-z0-9]+)_([a-z]+)$/i, '@$1.$2')
+        : '');
+
     const payload: FullBackupPayload = {
       version: 1,
       exportedAt: new Date().toISOString(),
       businessId: biz.id,
       businessName: biz.name,
+      ownerEmail: loginEmail,
       data: {
         villages,
         customers,
@@ -162,8 +173,9 @@ export const BackupService = {
     };
 
     const safeName = (biz.name || 'Shop').replace(/[^a-zA-Z0-9\u0900-\u097F_-]/g, '_');
+    const safeEmail = (loginEmail || biz.id).replace(/[^a-zA-Z0-9._-]/g, '_');
     const dateStr = new Date().toISOString().split('T')[0];
-    const filename = `KhataBook_${safeName}_${dateStr}.json`;
+    const filename = `KhataBook_${safeName}_${safeEmail}_${dateStr}.json`;
 
     return {
       json: JSON.stringify(payload, null, 2),

@@ -92,7 +92,7 @@ export const SettingsScreen: React.FC = () => {
   const [selectedDriveBackup, setSelectedDriveBackup] = useState<{
     file: DriveBackupFile;
     jsonText: string;
-    shops: Array<{ id: string; name: string; customers: number; transactions: number }>;
+    shops: Array<{ id: string; name: string; email?: string; customers: number; transactions: number }>;
     isMaster: boolean;
   } | null>(null);
 
@@ -164,8 +164,8 @@ export const SettingsScreen: React.FC = () => {
         const lines = res.results
           .map((r) =>
             r.success
-              ? `✅ ${r.shopName} (ग्राहक: ${r.customers}, लेन-देन: ${r.transactions})`
-              : `❌ ${r.shopName} — ${r.error}`
+              ? `✅ ${r.shopName} (${r.email || r.shopId}) — ग्राहक: ${r.customers}, लेन-देन: ${r.transactions}`
+              : `❌ ${r.shopName} (${r.email || r.shopId}) — ${r.error}`
           )
           .join('\n');
         showAlert(
@@ -1216,6 +1216,11 @@ export const SettingsScreen: React.FC = () => {
                       <Text style={{ fontSize: 13, fontWeight: '800', color: Colors.textPrimary }}>
                         🏪 {s.name}
                       </Text>
+                      {s.email ? (
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: Colors.primary, marginTop: 1 }}>
+                          📧 {s.email}
+                        </Text>
+                      ) : null}
                       <Text style={{ fontSize: 11, color: Colors.textSecondary, marginTop: 2 }}>
                         ग्राहक: {s.customers} • लेन-देन: {s.transactions}
                       </Text>
