@@ -14,12 +14,20 @@ export interface DriveBackupFile {
 }
 
 export const GoogleDriveBackupService = {
-  async getScriptUrl(): Promise<string> {
+  async getScriptUrl(businessId?: string): Promise<string> {
     try {
       const local = await AsyncStorage.getItem(APPS_SCRIPT_URL_KEY);
       if (local) return local;
 
       if (isFirebaseConfigured() && db) {
+        if (businessId) {
+          const bizSnap = await getDoc(doc(db, 'businesses', businessId));
+          if (bizSnap.exists() && bizSnap.data()?.appsScriptBackupUrl) {
+            const url = String(bizSnap.data().appsScriptBackupUrl);
+            await AsyncStorage.setItem(APPS_SCRIPT_URL_KEY, url);
+            return url;
+          }
+        }
         const snap = await getDoc(doc(db, 'app_settings', 'super_admin_backup'));
         if (snap.exists() && snap.data()?.appsScriptUrl) {
           const url = String(snap.data().appsScriptUrl);
@@ -33,10 +41,17 @@ export const GoogleDriveBackupService = {
     }
   },
 
-  async saveScriptUrl(url: string): Promise<void> {
+  async saveScriptUrl(url: string, businessId?: string): Promise<void> {
     const clean = url.trim();
     await AsyncStorage.setItem(APPS_SCRIPT_URL_KEY, clean);
     if (isFirebaseConfigured() && db) {
+      if (businessId) {
+        await setDoc(
+          doc(db, 'businesses', businessId),
+          { appsScriptBackupUrl: clean, updatedAt: serverTimestamp() },
+          { merge: true }
+        ).catch((err) => console.warn('Firestore saveScriptUrl (business) error:', err));
+      }
       setDoc(
         doc(db, 'app_settings', 'super_admin_backup'),
         { appsScriptUrl: clean, updatedAt: serverTimestamp() },
@@ -57,7 +72,10 @@ export const GoogleDriveBackupService = {
       }
 
       const sep = url.includes('?') ? '&' : '?';
-      const res = await fetch(`${url}${sep}action=list`);
+      const res = await fetch(`${url}${sep}action=list`, {
+        method: 'GET',
+        redirect: 'follow',
+      });
       if (!res.ok) {
         return { success: false, message: `कनेक्शन विफल (HTTP ${res.status})` };
       }
@@ -67,7 +85,15 @@ export const GoogleDriveBackupService = {
       }
       return { success: true, message: 'Google Drive स्क्रिप्ट से संपर्क हो गया है।' };
     } catch (err: any) {
-      return { success: false, message: err?.message || 'कनेक्शन टेस्ट विफल रहा।' };
+      const msg = err?.message || '';
+      if (msg.toLowerCase().includes('failed to fetch')) {
+        return {
+          success: false,
+          message:
+            'कनेक्शन ब्लॉक हुआ (Failed to fetch)। कृपया Google Apps Script में Deploy → Manage deployments → "Who has access" को "Anyone" सेट करके नया वर्ज़न Deploy करें।',
+        };
+      }
+      return { success: false, message: msg || 'कनेक्शन टेस्ट विफल रहा।' };
     }
   },
 
@@ -122,7 +148,10 @@ export const GoogleDriveBackupService = {
       }
 
       const sep = url.includes('?') ? '&' : '?';
-      const res = await fetch(`${url}${sep}action=list`);
+      const res = await fetch(`${url}${sep}action=list`, {
+        method: 'GET',
+        redirect: 'follow',
+      });
       if (!res.ok) {
         return { success: false, error: `बैकअप सूची लाने में त्रुटि (HTTP ${res.status})` };
       }

@@ -90,14 +90,14 @@ export const SettingsScreen: React.FC = () => {
 
   useEffect(() => {
     if (isSuperAdmin) {
-      GoogleDriveBackupService.getScriptUrl().then((url) => {
+      GoogleDriveBackupService.getScriptUrl(business?.id).then((url) => {
         if (url) setScriptUrl(url);
       });
       import('../../services/db').then(({ DataRepository }) => {
         DataRepository.getAllBusinesses().then((list) => setTotalShopsCount(list.length));
       });
     }
-  }, [isSuperAdmin]);
+  }, [isSuperAdmin, business?.id]);
 
   useEffect(() => {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
@@ -126,7 +126,7 @@ export const SettingsScreen: React.FC = () => {
     if (!isSuperAdmin) return;
     setSavingScriptUrl(true);
     try {
-      await GoogleDriveBackupService.saveScriptUrl(scriptUrl);
+      await GoogleDriveBackupService.saveScriptUrl(scriptUrl, business?.id);
       showAlert('सफल', 'Google Apps Script लिंक सुरक्षित हो गया!', undefined, 'success');
     } catch (err: any) {
       showAlert('त्रुटि', err?.message || 'लिंक सेव करने में त्रुटि', undefined, 'danger');
