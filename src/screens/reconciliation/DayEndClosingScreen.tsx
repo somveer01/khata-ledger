@@ -369,6 +369,71 @@ _Khata-Book ऐप द्वारा प्रमाणित_`;
     );
   };
 
+  // Save Opening Cash as Draft when clicking "हो गया"
+  const handleToggleEditOpening = async () => {
+    if (!isEditingOpening) {
+      setIsEditingOpening(true);
+      return;
+    }
+
+    setIsEditingOpening(false);
+    if (!business || isLocked) return;
+
+    try {
+      const existing = summary.existingClosing;
+      const draftPayload: DailyCashClosing = {
+        id: existing?.id || `close_${targetDate}`,
+        businessId: business.id,
+        date: targetDate,
+        closedAt: existing?.closedAt || new Date().toISOString(),
+        closedBy: existing?.closedBy || business.ownerName || 'Owner',
+
+        openingCashPaise: effectiveOpeningPaise,
+        cashSalesPaise: summary.cashSalesPaise,
+        cashRecoveriesPaise: summary.cashRecoveriesPaise,
+        cashSupplierPaidPaise: summary.cashSupplierPaidPaise,
+        cashExpensesPaise: summary.cashExpensesPaise,
+        expectedCashPaise: effectiveExpectedCashPaise,
+
+        denominations: existing?.denominations || {
+          note500: parseInt(n500, 10) || 0,
+          note200: parseInt(n200, 10) || 0,
+          note100: parseInt(n100, 10) || 0,
+          note50: parseInt(n50, 10) || 0,
+          note20: parseInt(n20, 10) || 0,
+          note10: parseInt(n10, 10) || 0,
+          coins: parseFloat(coinsRupees) || 0,
+        },
+        physicalCashPaise: existing?.physicalCashPaise ?? physicalTotalPaise,
+        variancePaise: (existing?.physicalCashPaise ?? physicalTotalPaise) - effectiveExpectedCashPaise,
+        varianceReason: existing?.varianceReason || varianceReason.trim() || undefined,
+
+        upiSalesPaise: summary.upiSalesPaise,
+        upiRecoveriesPaise: summary.upiRecoveriesPaise,
+        upiExpensesPaise: summary.upiExpensesPaise,
+        creditSalesPaise: summary.creditSalesPaise,
+        totalDaySalesPaise: summary.totalDaySalesPaise,
+        totalDayCollectionsPaise: summary.totalDayCollectionsPaise,
+
+        isLocked: false,
+        createdAt: existing ? existing.createdAt : new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const res = await DataRepository.saveDailyCashClosing(draftPayload);
+      if (res.success && res.closing) {
+        setSummary((prev) => ({
+          ...prev,
+          openingCashPaise: effectiveOpeningPaise,
+          expectedCashPaise: effectiveExpectedCashPaise,
+          existingClosing: res.closing ?? null,
+        }));
+      }
+    } catch (err) {
+      console.warn('Error saving opening cash draft:', err);
+    }
+  };
+
   // Lock & Save Closing
   const handleLockClosing = async () => {
     if (!business) return;
@@ -623,7 +688,7 @@ _दैनिक क्लोज़िंग Khata-Book ऐप द्वार�
             </Text>
             {!isLocked && (
               <TouchableOpacity
-                onPress={() => setIsEditingOpening(!isEditingOpening)}
+                onPress={handleToggleEditOpening}
                 style={styles.editOpeningBtn}
               >
                 <Ionicons name={isEditingOpening ? 'checkmark-circle' : 'create-outline'} size={14} color={Colors.primary} />
