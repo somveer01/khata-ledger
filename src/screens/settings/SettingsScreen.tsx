@@ -79,24 +79,22 @@ export const SettingsScreen: React.FC = () => {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [isInstalled, setIsInstalled] = useState(false);
 
-  // Google Drive Auto Backup & Restore (Super Admin) + CSV Export
-  const [driveConnected, setDriveConnected] = useState(false);
-  const [autoBackupEnabled, setAutoBackupEnabled] = useState(false);
-  const [lastDriveBackup, setLastDriveBackup] = useState<string | null>(null);
+  // Google Drive Apps Script Auto Backup & Restore (Super Admin) + CSV Export
+  const [scriptUrl, setScriptUrl] = useState('');
+  const [savingScriptUrl, setSavingScriptUrl] = useState(false);
+  const [testingScript, setTestingScript] = useState(false);
+  const [totalShopsCount, setTotalShopsCount] = useState<number>(0);
   const [backupLoading, setBackupLoading] = useState(false);
   const [driveFilesModalVisible, setDriveFilesModalVisible] = useState(false);
   const [driveFiles, setDriveFiles] = useState<DriveBackupFile[]>([]);
 
   useEffect(() => {
     if (isSuperAdmin) {
-      Promise.all([
-        GoogleDriveBackupService.getStoredToken(),
-        GoogleDriveBackupService.isAutoBackupEnabled(),
-        GoogleDriveBackupService.getLastBackupTime(),
-      ]).then(([tok, autoEn, lastAt]) => {
-        setDriveConnected(Boolean(tok));
-        setAutoBackupEnabled(autoEn);
-        setLastDriveBackup(lastAt);
+      GoogleDriveBackupService.getScriptUrl().then((url) => {
+        if (url) setScriptUrl(url);
+      });
+      import('../../services/db').then(({ DataRepository }) => {
+        DataRepository.getAllBusinesses().then((list) => setTotalShopsCount(list.length));
       });
     }
   }, [isSuperAdmin]);
@@ -124,26 +122,28 @@ export const SettingsScreen: React.FC = () => {
     await setLanguage(newLang);
   };
 
-  const handleConnectGoogleDrive = async () => {
+  const handleSaveScriptUrl = async () => {
     if (!isSuperAdmin) return;
-    setBackupLoading(true);
+    setSavingScriptUrl(true);
     try {
-      const res = await GoogleDriveBackupService.connectGoogleDrive();
-      if (res.success) {
-        setDriveConnected(true);
-        showAlert('सफल', 'Google Drive सफलतापूर्वक कनेक्ट हो गया!', undefined, 'success');
-      } else {
-        showAlert('त्रुटि', res.error || 'कनेक्ट नहीं हो सका।', undefined, 'danger');
-      }
+      await GoogleDriveBackupService.saveScriptUrl(scriptUrl);
+      showAlert('सफल', 'Google Apps Script लिंक सुरक्षित हो गया!', undefined, 'success');
+    } catch (err: any) {
+      showAlert('त्रुटि', err?.message || 'लिंक सेव करने में त्रुटि', undefined, 'danger');
     } finally {
-      setBackupLoading(false);
+      setSavingScriptUrl(false);
     }
   };
 
-  const handleToggleAutoBackup = async (val: boolean) => {
+  const handleTestScriptUrl = async () => {
     if (!isSuperAdmin) return;
-    setAutoBackupEnabled(val);
-    await GoogleDriveBackupService.setAutoBackupEnabled(val);
+    setTestingScript(true);
+    try {
+      const res = await GoogleDriveBackupService.testConnection(scriptUrl);
+      showAlert(res.success ? 'कनेक्शन सफल' : 'कनेक्शन विफल', res.message, undefined, res.success ? 'success' : 'danger');
+    } finally {
+      setTestingScript(false);
+    }
   };
 
   const handleBackupNowToDrive = async () => {
@@ -152,9 +152,7 @@ export const SettingsScreen: React.FC = () => {
     try {
       const res = await GoogleDriveBackupService.uploadMasterBackupToDrive();
       if (res.success && res.counts) {
-        setDriveConnected(true);
-        const nowIso = new Date().toISOString();
-        setLastDriveBackup(nowIso);
+        setTotalShopsCount(res.counts.shops);
         showAlert(
           'Google Drive बैकअप सफल!',
           `फ़ाइल: ${res.fileName}\nकुल शॉप: ${res.counts.shops} • ग्राहक: ${res.counts.customers} • लेन-देन: ${res.counts.transactions} • क्लोज़िंग: ${res.counts.dailyClosings}`,
@@ -175,7 +173,6 @@ export const SettingsScreen: React.FC = () => {
     try {
       const res = await GoogleDriveBackupService.listDriveBackups();
       if (res.success) {
-        setDriveConnected(true);
         setDriveFiles(res.files || []);
         setDriveFilesModalVisible(true);
       } else {
@@ -907,79 +904,117 @@ export const SettingsScreen: React.FC = () => {
           </View>
         </Card>
 
-        {/* Super Admin Only: Direct Google Drive Auto Backup & Restore */}
+        {/* Super Admin Only: Google Drive Auto Backup & Restore (Screenshot Style) */}
         {isSuperAdmin && (
-          <Card style={styles.superAdminCard}>
-            <View style={styles.superAdminHeaderRow}>
-              <View style={styles.superAdminIconBox}>
-                <Ionicons name="logo-google" size={20} color="#7C3AED" />
-              </View>
+          <Card style={{ borderWidth: 1, borderColor: '#BBF7D0', backgroundColor: '#F0FDF4' }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
               <View style={{ flex: 1 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <Text style={styles.sectionTitle}>
-                    {language === 'hi' ? '☁️ Google Drive ऑटो बैकअप व रिस्टोर' : '☁️ Google Drive Auto Backup'}
-                  </Text>
-                  <View style={styles.superAdminBadge}>
-                    <Text style={styles.superAdminBadgeText}>Admin Only</Text>
-                  </View>
-                </View>
-                <Text style={styles.superAdminSubText}>
-                  {driveConnected
-                    ? '✅ Google Drive कनेक्टेड है (KhataBook_Backups फ़ोल्डर)'
-                    : 'सभी शॉप का डेटा सीधे Google Drive पर सेव व रिस्टोर करें।'}
+                <Text style={{ fontSize: 15, fontWeight: '800', color: Colors.textPrimary }}>
+                  📁 Google Drive ऑटो बैकअप एवं रिस्टोर
                 </Text>
-                {lastDriveBackup && (
-                  <Text style={[styles.superAdminSubText, { marginTop: 2, color: '#059669' }]}>
-                    अंतिम बैकअप: {new Date(lastDriveBackup).toLocaleString('en-IN')}
-                  </Text>
-                )}
-              </View>
-            </View>
-
-            {/* Auto Backup Switch */}
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: Spacing.md, paddingVertical: 6 }}>
-              <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 13, fontWeight: '700', color: Colors.textPrimary }}>
-                  {language === 'hi' ? 'ऑटो बैकअप (Google Drive)' : 'Auto Backup'}
-                </Text>
-                <Text style={{ fontSize: 11, color: Colors.textSecondary }}>
-                  {language === 'hi' ? 'सभी शॉप का डेटा ऑटोमैटिक Google Drive पर सुरक्षित रखें' : 'Automatically backup all shops'}
+                <Text style={{ fontSize: 12, fontWeight: '700', color: scriptUrl.trim() ? '#15803D' : '#64748B', marginTop: 2 }}>
+                  {scriptUrl.trim()
+                    ? '✓ एडमिन Google Drive से कनेक्टेड है'
+                    : 'कृपया Google Apps Script URL डालकर सेव करें'}
                 </Text>
               </View>
-              <Switch
-                value={autoBackupEnabled}
-                onValueChange={handleToggleAutoBackup}
-                trackColor={{ false: '#CBD5E1', true: Colors.primary }}
-              />
-            </View>
-
-            <View style={{ gap: Spacing.sm, marginTop: Spacing.sm }}>
-              {!driveConnected && (
-                <Button
-                  title={language === 'hi' ? '🔗 Google Drive कनेक्ट करें' : '🔗 Connect Google Drive'}
-                  onPress={handleConnectGoogleDrive}
-                  loading={backupLoading}
-                  variant="outline"
-                  size="md"
-                />
-              )}
-
-              <Button
-                title={language === 'hi' ? '☁️ अभी Google Drive पर बैकअप लें (All Shops)' : '☁️ Backup Now to Google Drive'}
-                onPress={handleBackupNowToDrive}
-                loading={backupLoading}
-                variant="primary"
-                size="md"
-              />
-
-              <Button
-                title={language === 'hi' ? '📥 Google Drive से रिस्टोर करें' : '📥 Restore from Google Drive'}
+              <TouchableOpacity
                 onPress={handleOpenDriveRestoreList}
-                loading={backupLoading}
-                variant="outline"
-                size="md"
-              />
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 4,
+                  backgroundColor: '#DCFCE7',
+                  borderWidth: 1,
+                  borderColor: '#86EFAC',
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 8,
+                }}
+              >
+                <Ionicons name="refresh" size={14} color="#15803D" />
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#15803D' }}>रिस्टोर बैकअप</Text>
+              </TouchableOpacity>
             </View>
+
+            {/* URL Input + Save + Test Row */}
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: Spacing.md }}>
+              <TextInput
+                style={{
+                  flex: 1,
+                  backgroundColor: '#FFFFFF',
+                  borderWidth: 1,
+                  borderColor: '#CBD5E1',
+                  borderRadius: 8,
+                  paddingHorizontal: 10,
+                  paddingVertical: 8,
+                  fontSize: 13,
+                  color: Colors.textPrimary,
+                }}
+                value={scriptUrl}
+                onChangeText={setScriptUrl}
+                placeholder="https://script.google.com/macros/..."
+                placeholderTextColor="#94A3B8"
+                autoCapitalize="none"
+              />
+              <TouchableOpacity
+                onPress={handleSaveScriptUrl}
+                disabled={savingScriptUrl}
+                style={{
+                  backgroundColor: '#0284C7',
+                  paddingHorizontal: 12,
+                  paddingVertical: 9,
+                  borderRadius: 8,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 4,
+                }}
+              >
+                <Ionicons name="save-outline" size={14} color="#FFFFFF" />
+                <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>सेव</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={handleTestScriptUrl}
+                disabled={testingScript}
+                style={{
+                  backgroundColor: '#16A34A',
+                  paddingHorizontal: 12,
+                  paddingVertical: 9,
+                  borderRadius: 8,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 4,
+                }}
+              >
+                <Ionicons name="flash" size={14} color="#FFFFFF" />
+                <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>टेस्ट</Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* 1-Click Full Backup Button */}
+            <TouchableOpacity
+              onPress={handleBackupNowToDrive}
+              disabled={backupLoading}
+              style={{
+                backgroundColor: '#15803D',
+                borderRadius: 10,
+                paddingVertical: 12,
+                paddingHorizontal: 14,
+                marginTop: Spacing.sm,
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8,
+              }}
+            >
+              <Ionicons name="cube-outline" size={18} color="#FFFFFF" />
+              <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>
+                {backupLoading
+                  ? 'बैकअप अपलोड हो रहा है...'
+                  : `सभी ${totalShopsCount || ''} शॉप का Google Drive पर बैकअप लें (1-Click)`}
+              </Text>
+            </TouchableOpacity>
           </Card>
         )}
 
