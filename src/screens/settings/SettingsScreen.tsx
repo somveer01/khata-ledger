@@ -143,14 +143,14 @@ export const SettingsScreen: React.FC = () => {
   };
 
   const handleExportJsonBackup = async () => {
-    if (!business || !isSuperAdmin) return;
+    if (!isSuperAdmin) return;
     setBackupLoading(true);
     try {
-      const { json, filename, counts } = await BackupService.exportFullBusinessBackup(business.id, business.name);
+      const { json, filename, counts } = await BackupService.exportAllShopsMasterBackup();
       await BackupService.downloadOrShareFile(json, filename, 'application/json');
       showAlert(
-        'बैकअप तैयार है',
-        `फ़ाइल: ${filename}\nग्राहक: ${counts.customers} • लेन-देन: ${counts.transactions} • प्रोडक्ट: ${counts.products} • गल्ला क्लोज़िंग: ${counts.dailyClosings}`,
+        'सभी शॉप का मास्टर बैकअप तैयार है',
+        `फ़ाइल: ${filename}\nकुल शॉप: ${counts.shops} • ग्राहक: ${counts.customers} • लेन-देन: ${counts.transactions} • गल्ला क्लोज़िंग: ${counts.dailyClosings}`,
         undefined,
         'success'
       );
@@ -162,20 +162,20 @@ export const SettingsScreen: React.FC = () => {
   };
 
   const handleRestoreFromJson = async (jsonStr: string) => {
-    if (!business || !isSuperAdmin) return;
+    if (!isSuperAdmin) return;
     if (!jsonStr.trim()) {
       showAlert('त्रुटि', 'कृपया बैकअप JSON डेटा पेस्ट करें या फ़ाइल चुनें।', undefined, 'danger');
       return;
     }
     setBackupLoading(true);
     try {
-      const res = await BackupService.restoreFullBusinessBackup(jsonStr, business.id);
+      const res = await BackupService.restoreAllShopsMasterBackup(jsonStr, business?.id);
       if (res.success && res.counts) {
         setRestoreModalVisible(false);
         setRestoreJsonText('');
         showAlert(
-          'रिस्टोर सफल!',
-          `डेटा सफलतापूर्वक वापस आ गया:\nग्राहक: ${res.counts.customers} • लेन-देन: ${res.counts.transactions} • प्रोडक्ट: ${res.counts.products} • क्लोज़िंग: ${res.counts.dailyClosings}`,
+          'मास्टर रिस्टोर सफल!',
+          `सभी शॉप का डेटा उसी पॉइंट पर वापस आ गया:\nकुल शॉप: ${res.counts.shops} • ग्राहक: ${res.counts.customers} • लेन-देन: ${res.counts.transactions} • क्लोज़िंग: ${res.counts.dailyClosings}`,
           undefined,
           'success'
         );

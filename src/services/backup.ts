@@ -7,25 +7,39 @@ import { StorageService } from './storage';
 import { DataRepository } from './db';
 import { db, isFirebaseConfigured } from './firebase';
 import { toRupees } from '../utils/money';
+import { Business } from '../types';
 
 const GDRIVE_LINK_KEY = (businessId: string) => `@khata_gdrive_link_${businessId}`;
+
+export interface ShopBackupData {
+  customers: any[];
+  transactions: any[];
+  products: any[];
+  suppliers: any[];
+  purchases: any[];
+  supplierPayments: any[];
+  stockAdjustments: any[];
+  dailyExpenses: any[];
+  dailyClosings: any[];
+}
 
 export interface FullBackupPayload {
   version: number;
   exportedAt: string;
   businessId: string;
   businessName: string;
-  data: {
-    customers: any[];
-    transactions: any[];
-    products: any[];
-    suppliers: any[];
-    purchases: any[];
-    supplierPayments: any[];
-    stockAdjustments: any[];
-    dailyExpenses: any[];
-    dailyClosings: any[];
-  };
+  data: ShopBackupData;
+}
+
+export interface MasterBackupPayload {
+  version: 2;
+  type: 'ALL_SHOPS_MASTER_BACKUP';
+  exportedAt: string;
+  totalShops: number;
+  shops: Array<{
+    business: Business;
+    data: ShopBackupData;
+  }>;
 }
 
 export const BackupService = {
@@ -60,38 +74,20 @@ export const BackupService = {
     }
   },
 
-  async exportFullBusinessBackup(
-    businessId: string,
-    businessName: string
-  ): Promise<{ json: string; filename: string; counts: Record<string, number> }> {
-    const [
-      customers,
-      transactions,
-      products,
-      suppliers,
-      purchases,
-      supplierPayments,
-      stockAdjustments,
-      dailyExpenses,
-      dailyClosings,
-    ] = await Promise.all([
-      StorageService.getCustomers(businessId),
-      StorageService.getTransactions(businessId),
-      StorageService.getProducts(businessId),
-      StorageService.getSuppliers(businessId),
-      StorageService.getPurchases(businessId),
-      StorageService.getSupplierPayments(businessId),
-      StorageService.getStockAdjustments(businessId),
-      StorageService.getDailyExpenses(businessId),
-      StorageService.getDailyCashClosings(businessId),
-    ]);
+  async exportAllShopsMasterBackup(): Promise<{
+    json: string;
+    filename: string;
+    counts: { shops: number; customers: number; transactions: number; dailyClosings: number };
+  }> {
+    const allBusinesses = await DataRepository.getAllBusinesses();
+    const shops: MasterBackupPayload['shops'] = [];
 
-    const payload: FullBackupPayload = {
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      businessId,
-      businessName,
-      data: {
+    let totalCustomers = 0;
+    let totalTransactions = 0;
+    let totalClosings = 0;
+
+    for (const biz of allBusinesses) {
+      const [
         customers,
         transactions,
         products,
@@ -101,71 +97,170 @@ export const BackupService = {
         stockAdjustments,
         dailyExpenses,
         dailyClosings,
-      },
+      ] = await Promise.all([
+        StorageService.getCustomers(biz.id),
+        StorageService.getTransactions(biz.id),
+        StorageService.getProducts(biz.id),
+        StorageService.getSuppliers(biz.id),
+        StorageService.getPurchases(biz.id),
+        StorageService.getSupplierPayments(biz.id),
+        StorageService.getStockAdjustments(biz.id),
+        StorageService.getDailyExpenses(biz.id),
+        StorageService.getDailyCashClosings(biz.id),
+      ]);
+
+      totalCustomers += customers.length;
+      totalTransactions += transactions.length;
+      totalClosings += dailyClosings.length;
+
+      shops.push({
+        business: biz,
+        data: {
+          customers,
+          transactions,
+          products,
+          suppliers,
+          purchases,
+          supplierPayments,
+          stockAdjustments,
+          dailyExpenses,
+          dailyClosings,
+        },
+      });
+    }
+
+    const payload: MasterBackupPayload = {
+      version: 2,
+      type: 'ALL_SHOPS_MASTER_BACKUP',
+      exportedAt: new Date().toISOString(),
+      totalShops: shops.length,
+      shops,
     };
 
-    const safeName = (businessName || 'KhataBook').replace(/[^a-zA-Z0-9\u0900-\u097F_-]/g, '_');
     const dateStr = new Date().toISOString().split('T')[0];
-    const filename = `KhataBook_Backup_${safeName}_${dateStr}.json`;
+    const filename = `KhataBook_MASTER_BACKUP_${dateStr}.json`;
 
     return {
       json: JSON.stringify(payload, null, 2),
       filename,
       counts: {
-        customers: customers.length,
-        transactions: transactions.length,
-        products: products.length,
-        suppliers: suppliers.length,
-        purchases: purchases.length,
-        dailyClosings: dailyClosings.length,
+        shops: shops.length,
+        customers: totalCustomers,
+        transactions: totalTransactions,
+        dailyClosings: totalClosings,
       },
     };
   },
 
-  async restoreFullBusinessBackup(
+  async restoreAllShopsMasterBackup(
     jsonString: string,
-    targetBusinessId: string
-  ): Promise<{ success: boolean; error?: string; counts?: Record<string, number> }> {
+    fallbackBusinessId?: string
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    counts?: { shops: number; customers: number; transactions: number; dailyClosings: number };
+  }> {
     try {
-      const parsed = JSON.parse(jsonString) as FullBackupPayload;
-      if (!parsed || typeof parsed !== 'object' || !parsed.data) {
-        return { success: false, error: 'अमान्य बैकअप फ़ाइल। कृपया सही Khata-Book JSON बैकअप चुनें।' };
+      const parsed = JSON.parse(jsonString);
+      if (!parsed || typeof parsed !== 'object') {
+        return { success: false, error: 'अमान्य बैकअप फ़ाइल।' };
       }
 
-      const d = parsed.data;
-      const customers = Array.isArray(d.customers) ? d.customers : [];
-      const transactions = Array.isArray(d.transactions) ? d.transactions : [];
-      const products = Array.isArray(d.products) ? d.products : [];
-      const suppliers = Array.isArray(d.suppliers) ? d.suppliers : [];
-      const purchases = Array.isArray(d.purchases) ? d.purchases : [];
-      const supplierPayments = Array.isArray(d.supplierPayments) ? d.supplierPayments : [];
-      const stockAdjustments = Array.isArray(d.stockAdjustments) ? d.stockAdjustments : [];
-      const dailyExpenses = Array.isArray(d.dailyExpenses) ? d.dailyExpenses : [];
-      const dailyClosings = Array.isArray(d.dailyClosings) ? d.dailyClosings : [];
+      // Version 2: All-Shops Master Backup
+      if (parsed.version === 2 && Array.isArray(parsed.shops)) {
+        let totalCustomers = 0;
+        let totalTransactions = 0;
+        let totalClosings = 0;
 
-      await Promise.all([
-        StorageService.saveCustomers(targetBusinessId, customers),
-        StorageService.saveTransactions(targetBusinessId, transactions),
-        StorageService.saveProducts(targetBusinessId, products),
-        StorageService.saveSuppliers(targetBusinessId, suppliers),
-        StorageService.savePurchases(targetBusinessId, purchases),
-        StorageService.saveSupplierPayments(targetBusinessId, supplierPayments),
-        StorageService.saveStockAdjustments(targetBusinessId, stockAdjustments),
-        StorageService.saveDailyExpenses(targetBusinessId, dailyExpenses),
-        StorageService.saveDailyCashClosings(targetBusinessId, dailyClosings),
-      ]);
+        for (const shopEntry of parsed.shops) {
+          const biz: Business | undefined = shopEntry.business;
+          const d: ShopBackupData = shopEntry.data || ({} as ShopBackupData);
+          if (!biz || !biz.id) continue;
 
-      DataRepository.syncLocalDataToFirestore(targetBusinessId).catch(() => {});
+          const customers = Array.isArray(d.customers) ? d.customers : [];
+          const transactions = Array.isArray(d.transactions) ? d.transactions : [];
+          const products = Array.isArray(d.products) ? d.products : [];
+          const suppliers = Array.isArray(d.suppliers) ? d.suppliers : [];
+          const purchases = Array.isArray(d.purchases) ? d.purchases : [];
+          const supplierPayments = Array.isArray(d.supplierPayments) ? d.supplierPayments : [];
+          const stockAdjustments = Array.isArray(d.stockAdjustments) ? d.stockAdjustments : [];
+          const dailyExpenses = Array.isArray(d.dailyExpenses) ? d.dailyExpenses : [];
+          const dailyClosings = Array.isArray(d.dailyClosings) ? d.dailyClosings : [];
 
-      return {
-        success: true,
-        counts: {
-          customers: customers.length,
-          transactions: transactions.length,
-          products: products.length,
-          dailyClosings: dailyClosings.length,
-        },
-      };
+          await StorageService.saveBusiness(biz);
+          await Promise.all([
+            StorageService.saveCustomers(biz.id, customers),
+            StorageService.saveTransactions(biz.id, transactions),
+            StorageService.saveProducts(biz.id, products),
+            StorageService.saveSuppliers(biz.id, suppliers),
+            StorageService.savePurchases(biz.id, purchases),
+            StorageService.saveSupplierPayments(biz.id, supplierPayments),
+            StorageService.saveStockAdjustments(biz.id, stockAdjustments),
+            StorageService.saveDailyExpenses(biz.id, dailyExpenses),
+            StorageService.saveDailyCashClosings(biz.id, dailyClosings),
+          ]);
+
+          DataRepository.syncLocalDataToFirestore(biz.id).catch(() => {});
+
+          totalCustomers += customers.length;
+          totalTransactions += transactions.length;
+          totalClosings += dailyClosings.length;
+        }
+
+        return {
+          success: true,
+          counts: {
+            shops: parsed.shops.length,
+            customers: totalCustomers,
+            transactions: totalTransactions,
+            dailyClosings: totalClosings,
+          },
+        };
+      }
+
+      // Version 1 fallback: Single-shop backup
+      if (parsed.data) {
+        const bizId = parsed.businessId || fallbackBusinessId;
+        if (!bizId) {
+          return { success: false, error: 'बिज़नेस ID नहीं मिली।' };
+        }
+        const d = parsed.data;
+        const customers = Array.isArray(d.customers) ? d.customers : [];
+        const transactions = Array.isArray(d.transactions) ? d.transactions : [];
+        const products = Array.isArray(d.products) ? d.products : [];
+        const suppliers = Array.isArray(d.suppliers) ? d.suppliers : [];
+        const purchases = Array.isArray(d.purchases) ? d.purchases : [];
+        const supplierPayments = Array.isArray(d.supplierPayments) ? d.supplierPayments : [];
+        const stockAdjustments = Array.isArray(d.stockAdjustments) ? d.stockAdjustments : [];
+        const dailyExpenses = Array.isArray(d.dailyExpenses) ? d.dailyExpenses : [];
+        const dailyClosings = Array.isArray(d.dailyClosings) ? d.dailyClosings : [];
+
+        await Promise.all([
+          StorageService.saveCustomers(bizId, customers),
+          StorageService.saveTransactions(bizId, transactions),
+          StorageService.saveProducts(bizId, products),
+          StorageService.saveSuppliers(bizId, suppliers),
+          StorageService.savePurchases(bizId, purchases),
+          StorageService.saveSupplierPayments(bizId, supplierPayments),
+          StorageService.saveStockAdjustments(bizId, stockAdjustments),
+          StorageService.saveDailyExpenses(bizId, dailyExpenses),
+          StorageService.saveDailyCashClosings(bizId, dailyClosings),
+        ]);
+
+        DataRepository.syncLocalDataToFirestore(bizId).catch(() => {});
+
+        return {
+          success: true,
+          counts: {
+            shops: 1,
+            customers: customers.length,
+            transactions: transactions.length,
+            dailyClosings: dailyClosings.length,
+          },
+        };
+      }
+
+      return { success: false, error: 'अमान्य बैकअप फ़ाइल। कृपया सही Khata-Book JSON बैकअप चुनें।' };
     } catch (err: any) {
       return { success: false, error: err?.message || 'फ़ाइल पढ़ने में त्रुटि हुई।' };
     }
