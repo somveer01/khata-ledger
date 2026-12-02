@@ -156,14 +156,21 @@ export const SettingsScreen: React.FC = () => {
     if (!isSuperAdmin) return;
     setBackupLoading(true);
     try {
-      const res = await GoogleDriveBackupService.uploadMasterBackupToDrive();
-      if (res.success && res.counts) {
-        setTotalShopsCount(res.counts.shops);
+      const res = await GoogleDriveBackupService.uploadAllShopsIndividuallyToDrive(business?.id);
+      if (res.totalShops > 0) {
+        setTotalShopsCount(res.totalShops);
+        const lines = res.results
+          .map((r) =>
+            r.success
+              ? `✅ ${r.shopName} (ग्राहक: ${r.customers}, लेन-देन: ${r.transactions})`
+              : `❌ ${r.shopName} — ${r.error}`
+          )
+          .join('\n');
         showAlert(
-          'Google Drive बैकअप सफल!',
-          `फ़ाइल: ${res.fileName}\nकुल शॉप: ${res.counts.shops} • ग्राहक: ${res.counts.customers} • लेन-देन: ${res.counts.transactions} • क्लोज़िंग: ${res.counts.dailyClosings}`,
+          res.failCount === 0 ? 'सभी शॉप का अलग-अलग बैकअप सफल!' : 'बैकअप सारांश',
+          `कुल शॉप: ${res.totalShops} | सफल: ${res.successCount} | विफल: ${res.failCount}\n\n${lines}`,
           undefined,
-          'success'
+          res.failCount === 0 ? 'success' : 'info'
         );
       } else {
         showAlert('त्रुटि', res.error || 'Google Drive बैकअप विफल रहा।', undefined, 'danger');
@@ -198,7 +205,7 @@ export const SettingsScreen: React.FC = () => {
     setBackupLoading(true);
     setSelectedDriveBackup(null);
     try {
-      const res = await GoogleDriveBackupService.listDriveBackups();
+      const res = await GoogleDriveBackupService.listDriveBackups(business?.id);
       if (res.success) {
         setDriveFiles(res.files || []);
         setDriveFilesModalVisible(true);

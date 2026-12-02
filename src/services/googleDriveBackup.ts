@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { db, isFirebaseConfigured } from './firebase';
 import { BackupService } from './backup';
+import { DataRepository } from './db';
 import { Business } from '../types';
 
 const APPS_SCRIPT_URL_KEY = '@khata_gas_backup_url';
@@ -98,14 +99,17 @@ export const GoogleDriveBackupService = {
     }
   },
 
-  async uploadSingleShopBackupToDrive(biz: Business): Promise<{
+  async uploadSingleShopBackupToDrive(
+    biz: Business,
+    urlOverride?: string
+  ): Promise<{
     success: boolean;
     fileName?: string;
     counts?: { shops: number; customers: number; transactions: number; dailyClosings: number };
     error?: string;
   }> {
     try {
-      const url = (await this.getScriptUrl(biz.id)).trim();
+      const url = (urlOverride ?? (await this.getScriptUrl(biz.id))).trim();
       if (!url || !url.startsWith('https://script.google.com/')) {
         return { success: false, error: 'कृपया पहले Google Apps Script URL डालकर सेव करें।' };
       }
@@ -116,7 +120,10 @@ export const GoogleDriveBackupService = {
         now.getMinutes()
       ).padStart(2, '0')}`;
       const safeName = (biz.name || 'Shop').replace(/[^a-zA-Z0-9\u0900-\u097F_-]/g, '_');
-      const fileName = `KhataBook_${safeName}_${stamp}.json`;
+      const emailTag = (biz as any).ownerEmail
+        ? `_${String((biz as any).ownerEmail).split('@')[0].replace(/[^a-zA-Z0-9_-]/g, '_')}`
+        : '';
+      const fileName = `KhataBook_${safeName}${emailTag}_${stamp}.json`;
 
       const res = await fetch(url, {
         method: 'POST',
@@ -139,6 +146,97 @@ export const GoogleDriveBackupService = {
       return { success: true, fileName, counts };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Google Drive बैकअप विफल रहा।' };
+    }
+  },
+
+  async uploadAllShopsIndividuallyToDrive(currentBusinessId?: string): Promise<{
+    success: boolean;
+    totalShops: number;
+    successCount: number;
+    failCount: number;
+    results: Array<{
+      shopId: string;
+      shopName: string;
+      email?: string;
+      success: boolean;
+      fileName?: string;
+      customers: number;
+      transactions: number;
+      error?: string;
+    }>;
+    error?: string;
+  }> {
+    try {
+      const url = (await this.getScriptUrl(currentBusinessId)).trim();
+      if (!url || !url.startsWith('https://script.google.com/')) {
+        return {
+          success: false,
+          totalShops: 0,
+          successCount: 0,
+          failCount: 0,
+          results: [],
+          error: 'कृपया पहले Google Apps Script URL डालकर सेव करें।',
+        };
+      }
+
+      const allBusinesses = await DataRepository.getAllBusinesses();
+      const results: Array<{
+        shopId: string;
+        shopName: string;
+        email?: string;
+        success: boolean;
+        fileName?: string;
+        customers: number;
+        transactions: number;
+        error?: string;
+      }> = [];
+
+      let successCount = 0;
+      let failCount = 0;
+
+      for (const biz of allBusinesses) {
+        const res = await this.uploadSingleShopBackupToDrive(biz, url);
+        if (res.success && res.counts) {
+          successCount++;
+          results.push({
+            shopId: biz.id,
+            shopName: biz.name,
+            email: (biz as any).ownerEmail || biz.id,
+            success: true,
+            fileName: res.fileName,
+            customers: res.counts.customers,
+            transactions: res.counts.transactions,
+          });
+        } else {
+          failCount++;
+          results.push({
+            shopId: biz.id,
+            shopName: biz.name,
+            email: (biz as any).ownerEmail || biz.id,
+            success: false,
+            customers: 0,
+            transactions: 0,
+            error: res.error || 'अपलोड विफल',
+          });
+        }
+      }
+
+      return {
+        success: successCount > 0,
+        totalShops: allBusinesses.length,
+        successCount,
+        failCount,
+        results,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        totalShops: 0,
+        successCount: 0,
+        failCount: 0,
+        results: [],
+        error: err?.message || 'सभी शॉप का बैकअप विफल रहा।',
+      };
     }
   },
 
@@ -248,9 +346,9 @@ export const GoogleDriveBackupService = {
     }
   },
 
-  async listDriveBackups(): Promise<{ success: boolean; files?: DriveBackupFile[]; error?: string }> {
+  async listDriveBackups(businessId?: string): Promise<{ success: boolean; files?: DriveBackupFile[]; error?: string }> {
     try {
-      const url = (await this.getScriptUrl()).trim();
+      const url = (await this.getScriptUrl(businessId)).trim();
       if (!url || !url.startsWith('https://script.google.com/')) {
         return { success: false, error: 'कृपया पहले Google Apps Script URL डालकर सेव करें।' };
       }

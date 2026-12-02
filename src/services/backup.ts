@@ -90,15 +90,15 @@ export const BackupService = {
       dailyExpenses,
       dailyClosings,
     ] = await Promise.all([
-      StorageService.getCustomers(biz.id),
-      StorageService.getTransactions(biz.id),
-      StorageService.getProducts(biz.id),
-      StorageService.getSuppliers(biz.id),
-      StorageService.getPurchases(biz.id),
-      StorageService.getSupplierPayments(biz.id),
-      StorageService.getStockAdjustments(biz.id),
-      StorageService.getDailyExpenses(biz.id),
-      StorageService.getDailyCashClosings(biz.id),
+      DataRepository.getCustomers(biz.id, true),
+      DataRepository.getTransactions(biz.id, undefined, true),
+      DataRepository.getProducts(biz.id),
+      DataRepository.getSuppliers(biz.id),
+      DataRepository.getPurchases(biz.id),
+      DataRepository.getSupplierPayments(biz.id),
+      DataRepository.getStockAdjustments(biz.id),
+      DataRepository.getDailyExpenses(biz.id),
+      DataRepository.getDailyCashClosings(biz.id),
     ]);
 
     const payload: FullBackupPayload = {
