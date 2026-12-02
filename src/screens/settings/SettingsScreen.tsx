@@ -58,6 +58,8 @@ export const SettingsScreen: React.FC = () => {
     resetPassword,
     isSuperAdmin,
     availableBusinesses,
+    refreshAllData,
+    refreshAvailableBusinesses,
   } = useApp();
 
   const {
@@ -246,6 +248,8 @@ export const SettingsScreen: React.FC = () => {
         try {
           const res = await BackupService.restoreSingleShopFromBackup(selectedDriveBackup.jsonText, shop.id);
           if (res.success && res.counts) {
+            await refreshAvailableBusinesses();
+            await refreshAllData();
             setDriveFilesModalVisible(false);
             setSelectedDriveBackup(null);
             showAlert(
@@ -274,6 +278,8 @@ export const SettingsScreen: React.FC = () => {
         try {
           const res = await BackupService.restoreAllShopsMasterBackup(selectedDriveBackup.jsonText);
           if (res.success && res.counts) {
+            await refreshAvailableBusinesses();
+            await refreshAllData();
             setDriveFilesModalVisible(false);
             setSelectedDriveBackup(null);
             showAlert(

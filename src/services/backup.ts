@@ -12,9 +12,12 @@ import { Business } from '../types';
 const GDRIVE_LINK_KEY = (businessId: string) => `@khata_gdrive_link_${businessId}`;
 
 export interface ShopBackupData {
+  villages?: any[];
   customers: any[];
   transactions: any[];
   products: any[];
+  uoms?: any[];
+  uomConversions?: any[];
   suppliers: any[];
   purchases: any[];
   supplierPayments: any[];
@@ -74,15 +77,48 @@ export const BackupService = {
     }
   },
 
+  async syncRestoredShopToFirestore(bizId: string, d: ShopBackupData): Promise<void> {
+    if (!isFirebaseConfigured() || !db) return;
+    const firestore = db;
+    const pushList = async (colName: string, items: any[]) => {
+      if (!Array.isArray(items) || items.length === 0) return;
+      for (const item of items) {
+        if (!item?.id) continue;
+        await setDoc(
+          doc(firestore, colName, item.id),
+          { ...item, businessId: bizId, updatedAt: serverTimestamp() },
+          { merge: true }
+        ).catch(() => {});
+      }
+    };
+
+    await Promise.all([
+      pushList('villages', d.villages || []),
+      pushList('customers', d.customers || []),
+      pushList('uoms', d.uoms || []),
+      pushList('uom_conversions', d.uomConversions || []),
+      pushList('suppliers', d.suppliers || []),
+      pushList('purchases', d.purchases || []),
+      pushList('supplier_payments', d.supplierPayments || []),
+      pushList('stock_adjustments', d.stockAdjustments || []),
+      pushList('daily_expenses', d.dailyExpenses || []),
+      pushList('daily_cash_closings', d.dailyClosings || []),
+    ]);
+    await DataRepository.syncLocalDataToFirestore(bizId).catch(() => {});
+  },
+
   async exportSingleShopBackup(biz: Business): Promise<{
     json: string;
     filename: string;
     counts: { shops: number; customers: number; transactions: number; dailyClosings: number };
   }> {
     const [
+      villages,
       customers,
       transactions,
       products,
+      uoms,
+      uomConversions,
       suppliers,
       purchases,
       supplierPayments,
@@ -90,9 +126,12 @@ export const BackupService = {
       dailyExpenses,
       dailyClosings,
     ] = await Promise.all([
+      DataRepository.getVillages(biz.id, true),
       DataRepository.getCustomers(biz.id, true),
       DataRepository.getTransactions(biz.id, undefined, true),
-      DataRepository.getProducts(biz.id),
+      DataRepository.getProducts(biz.id, true),
+      DataRepository.getUOMs(biz.id),
+      DataRepository.getUOMConversions(biz.id),
       DataRepository.getSuppliers(biz.id),
       DataRepository.getPurchases(biz.id),
       DataRepository.getSupplierPayments(biz.id),
@@ -107,9 +146,12 @@ export const BackupService = {
       businessId: biz.id,
       businessName: biz.name,
       data: {
+        villages,
         customers,
         transactions,
         products,
+        uoms,
+        uomConversions,
         suppliers,
         purchases,
         supplierPayments,
@@ -274,9 +316,12 @@ export const BackupService = {
           const d: ShopBackupData = shopEntry.data || ({} as ShopBackupData);
           if (!biz || !biz.id) continue;
 
+          const villages = Array.isArray(d.villages) ? d.villages : [];
           const customers = Array.isArray(d.customers) ? d.customers : [];
           const transactions = Array.isArray(d.transactions) ? d.transactions : [];
           const products = Array.isArray(d.products) ? d.products : [];
+          const uoms = Array.isArray(d.uoms) ? d.uoms : [];
+          const uomConversions = Array.isArray(d.uomConversions) ? d.uomConversions : [];
           const suppliers = Array.isArray(d.suppliers) ? d.suppliers : [];
           const purchases = Array.isArray(d.purchases) ? d.purchases : [];
           const supplierPayments = Array.isArray(d.supplierPayments) ? d.supplierPayments : [];
@@ -286,9 +331,12 @@ export const BackupService = {
 
           await StorageService.saveBusiness(biz);
           await Promise.all([
+            StorageService.saveVillages(biz.id, villages),
             StorageService.saveCustomers(biz.id, customers),
             StorageService.saveTransactions(biz.id, transactions),
             StorageService.saveProducts(biz.id, products),
+            StorageService.saveUOMs(biz.id, uoms),
+            StorageService.saveUOMConversions(biz.id, uomConversions),
             StorageService.saveSuppliers(biz.id, suppliers),
             StorageService.savePurchases(biz.id, purchases),
             StorageService.saveSupplierPayments(biz.id, supplierPayments),
@@ -297,7 +345,7 @@ export const BackupService = {
             StorageService.saveDailyCashClosings(biz.id, dailyClosings),
           ]);
 
-          DataRepository.syncLocalDataToFirestore(biz.id).catch(() => {});
+          await this.syncRestoredShopToFirestore(biz.id, d);
 
           totalCustomers += customers.length;
           totalTransactions += transactions.length;
@@ -322,9 +370,12 @@ export const BackupService = {
           return { success: false, error: 'बिज़नेस ID नहीं मिली।' };
         }
         const d = parsed.data;
+        const villages = Array.isArray(d.villages) ? d.villages : [];
         const customers = Array.isArray(d.customers) ? d.customers : [];
         const transactions = Array.isArray(d.transactions) ? d.transactions : [];
         const products = Array.isArray(d.products) ? d.products : [];
+        const uoms = Array.isArray(d.uoms) ? d.uoms : [];
+        const uomConversions = Array.isArray(d.uomConversions) ? d.uomConversions : [];
         const suppliers = Array.isArray(d.suppliers) ? d.suppliers : [];
         const purchases = Array.isArray(d.purchases) ? d.purchases : [];
         const supplierPayments = Array.isArray(d.supplierPayments) ? d.supplierPayments : [];
@@ -333,9 +384,12 @@ export const BackupService = {
         const dailyClosings = Array.isArray(d.dailyClosings) ? d.dailyClosings : [];
 
         await Promise.all([
+          StorageService.saveVillages(bizId, villages),
           StorageService.saveCustomers(bizId, customers),
           StorageService.saveTransactions(bizId, transactions),
           StorageService.saveProducts(bizId, products),
+          StorageService.saveUOMs(bizId, uoms),
+          StorageService.saveUOMConversions(bizId, uomConversions),
           StorageService.saveSuppliers(bizId, suppliers),
           StorageService.savePurchases(bizId, purchases),
           StorageService.saveSupplierPayments(bizId, supplierPayments),
@@ -344,7 +398,7 @@ export const BackupService = {
           StorageService.saveDailyCashClosings(bizId, dailyClosings),
         ]);
 
-        DataRepository.syncLocalDataToFirestore(bizId).catch(() => {});
+        await this.syncRestoredShopToFirestore(bizId, d);
 
         return {
           success: true,
