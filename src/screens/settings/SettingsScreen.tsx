@@ -29,6 +29,7 @@ import { StoreSwitcherModal } from '../../components/StoreSwitcherModal';
 import { MpinSetupModal } from '../../components/MpinSetupModal';
 import { getBusinessIdFromEmail } from '../../utils/tenant';
 import { BackupService } from '../../services/backup';
+import { GoogleDriveBackupService, DriveBackupFile } from '../../services/googleDriveBackup';
 
 let deferredInstallPrompt: any = null;
 
@@ -78,20 +79,27 @@ export const SettingsScreen: React.FC = () => {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [isInstalled, setIsInstalled] = useState(false);
 
-  // Backup, Restore & Google Drive (Super Admin) + CSV Export
-  const [gDriveLink, setGDriveLink] = useState('');
-  const [savingGDrive, setSavingGDrive] = useState(false);
+  // Google Drive Auto Backup & Restore (Super Admin) + CSV Export
+  const [driveConnected, setDriveConnected] = useState(false);
+  const [autoBackupEnabled, setAutoBackupEnabled] = useState(false);
+  const [lastDriveBackup, setLastDriveBackup] = useState<string | null>(null);
   const [backupLoading, setBackupLoading] = useState(false);
-  const [restoreModalVisible, setRestoreModalVisible] = useState(false);
-  const [restoreJsonText, setRestoreJsonText] = useState('');
+  const [driveFilesModalVisible, setDriveFilesModalVisible] = useState(false);
+  const [driveFiles, setDriveFiles] = useState<DriveBackupFile[]>([]);
 
   useEffect(() => {
-    if (business?.id && isSuperAdmin) {
-      BackupService.getGoogleDriveLink(business.id).then((link) => {
-        if (link) setGDriveLink(link);
+    if (isSuperAdmin) {
+      Promise.all([
+        GoogleDriveBackupService.getStoredToken(),
+        GoogleDriveBackupService.isAutoBackupEnabled(),
+        GoogleDriveBackupService.getLastBackupTime(),
+      ]).then(([tok, autoEn, lastAt]) => {
+        setDriveConnected(Boolean(tok));
+        setAutoBackupEnabled(autoEn);
+        setLastDriveBackup(lastAt);
       });
     }
-  }, [business?.id, isSuperAdmin]);
+  }, [isSuperAdmin]);
 
   useEffect(() => {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
@@ -116,101 +124,92 @@ export const SettingsScreen: React.FC = () => {
     await setLanguage(newLang);
   };
 
-  const handleSaveGDriveLink = async () => {
-    if (!business || !isSuperAdmin) return;
-    setSavingGDrive(true);
-    try {
-      await BackupService.saveGoogleDriveLink(business.id, gDriveLink);
-      showAlert('सफल', 'Google Drive बैकअप लिंक सुरक्षित हो गया!', undefined, 'success');
-    } catch (err: any) {
-      showAlert('त्रुटि', err?.message || 'लिंक सेव करने में त्रुटि', undefined, 'danger');
-    } finally {
-      setSavingGDrive(false);
-    }
-  };
-
-  const handleOpenGDriveLink = async () => {
-    const url = gDriveLink.trim();
-    if (!url) {
-      showAlert('लिंक खाली है', 'कृपया पहले Google Drive फ़ोल्डर का लिंक डालकर सेव करें।', undefined, 'info');
-      return;
-    }
-    if (Platform.OS === 'web' && typeof window !== 'undefined') {
-      window.open(url, '_blank');
-    } else {
-      await Linking.openURL(url);
-    }
-  };
-
-  const handleExportJsonBackup = async () => {
+  const handleConnectGoogleDrive = async () => {
     if (!isSuperAdmin) return;
     setBackupLoading(true);
     try {
-      const { json, filename, counts } = await BackupService.exportAllShopsMasterBackup();
-      await BackupService.downloadOrShareFile(json, filename, 'application/json');
-      showAlert(
-        'सभी शॉप का मास्टर बैकअप तैयार है',
-        `फ़ाइल: ${filename}\nकुल शॉप: ${counts.shops} • ग्राहक: ${counts.customers} • लेन-देन: ${counts.transactions} • गल्ला क्लोज़िंग: ${counts.dailyClosings}`,
-        undefined,
-        'success'
-      );
-    } catch (err: any) {
-      showAlert('त्रुटि', err?.message || 'बैकअप बनाने में समस्या आई।', undefined, 'danger');
+      const res = await GoogleDriveBackupService.connectGoogleDrive();
+      if (res.success) {
+        setDriveConnected(true);
+        showAlert('सफल', 'Google Drive सफलतापूर्वक कनेक्ट हो गया!', undefined, 'success');
+      } else {
+        showAlert('त्रुटि', res.error || 'कनेक्ट नहीं हो सका।', undefined, 'danger');
+      }
     } finally {
       setBackupLoading(false);
     }
   };
 
-  const handleRestoreFromJson = async (jsonStr: string) => {
+  const handleToggleAutoBackup = async (val: boolean) => {
     if (!isSuperAdmin) return;
-    if (!jsonStr.trim()) {
-      showAlert('त्रुटि', 'कृपया बैकअप JSON डेटा पेस्ट करें या फ़ाइल चुनें।', undefined, 'danger');
-      return;
-    }
+    setAutoBackupEnabled(val);
+    await GoogleDriveBackupService.setAutoBackupEnabled(val);
+  };
+
+  const handleBackupNowToDrive = async () => {
+    if (!isSuperAdmin) return;
     setBackupLoading(true);
     try {
-      const res = await BackupService.restoreAllShopsMasterBackup(jsonStr, business?.id);
+      const res = await GoogleDriveBackupService.uploadMasterBackupToDrive();
       if (res.success && res.counts) {
-        setRestoreModalVisible(false);
-        setRestoreJsonText('');
+        setDriveConnected(true);
+        const nowIso = new Date().toISOString();
+        setLastDriveBackup(nowIso);
         showAlert(
-          'मास्टर रिस्टोर सफल!',
-          `सभी शॉप का डेटा उसी पॉइंट पर वापस आ गया:\nकुल शॉप: ${res.counts.shops} • ग्राहक: ${res.counts.customers} • लेन-देन: ${res.counts.transactions} • क्लोज़िंग: ${res.counts.dailyClosings}`,
+          'Google Drive बैकअप सफल!',
+          `फ़ाइल: ${res.fileName}\nकुल शॉप: ${res.counts.shops} • ग्राहक: ${res.counts.customers} • लेन-देन: ${res.counts.transactions} • क्लोज़िंग: ${res.counts.dailyClosings}`,
           undefined,
           'success'
         );
       } else {
-        showAlert('त्रुटि', res.error || 'रिस्टोर विफल रहा।', undefined, 'danger');
+        showAlert('त्रुटि', res.error || 'Google Drive बैकअप विफल रहा।', undefined, 'danger');
       }
-    } catch (err: any) {
-      showAlert('त्रुटि', err?.message || 'रिस्टोर करने में समस्या आई।', undefined, 'danger');
     } finally {
       setBackupLoading(false);
     }
   };
 
-  const handlePickJsonFileWeb = () => {
-    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.json,application/json';
-    input.onchange = (e: any) => {
-      const file = e.target?.files?.[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = (ev) => {
-        const text = String(ev.target?.result || '');
-        if (text) {
-          confirmAction(
-            'बैकअप रिस्टोर करें?',
-            `क्या आप "${file.name}" से इस बिज़नेस का पूरा डेटा रिस्टोर करना चाहते हैं?`,
-            () => handleRestoreFromJson(text)
-          );
+  const handleOpenDriveRestoreList = async () => {
+    if (!isSuperAdmin) return;
+    setBackupLoading(true);
+    try {
+      const res = await GoogleDriveBackupService.listDriveBackups();
+      if (res.success) {
+        setDriveConnected(true);
+        setDriveFiles(res.files || []);
+        setDriveFilesModalVisible(true);
+      } else {
+        showAlert('त्रुटि', res.error || 'बैकअप सूची नहीं मिल सकी।', undefined, 'danger');
+      }
+    } finally {
+      setBackupLoading(false);
+    }
+  };
+
+  const handleRestoreDriveFile = (file: DriveBackupFile) => {
+    confirmAction(
+      'Google Drive से रिस्टोर करें?',
+      `क्या आप "${file.name}" से सभी शॉप का डेटा ठीक इसी पॉइंट पर रिस्टोर करना चाहते हैं?`,
+      async () => {
+        setBackupLoading(true);
+        try {
+          const res = await GoogleDriveBackupService.restoreFromDriveFile(file.id);
+          if (res.success && res.counts) {
+            setDriveFilesModalVisible(false);
+            showAlert(
+              'मास्टर रिस्टोर सफल!',
+              `सभी शॉप का डेटा वापस आ गया:\nकुल शॉप: ${res.counts.shops} • ग्राहक: ${res.counts.customers} • लेन-देन: ${res.counts.transactions} • क्लोज़िंग: ${res.counts.dailyClosings}`,
+              undefined,
+              'success'
+            );
+          } else {
+            showAlert('त्रुटि', res.error || 'रिस्टोर विफल रहा।', undefined, 'danger');
+          }
+        } finally {
+          setBackupLoading(false);
         }
-      };
-      reader.readAsText(file);
-    };
-    input.click();
+      }
+    );
   };
 
   const handleExportCustomersCsv = async () => {
@@ -908,83 +907,78 @@ export const SettingsScreen: React.FC = () => {
           </View>
         </Card>
 
-        {/* Super Admin Only: Full Backup, Restore & Google Drive Link */}
+        {/* Super Admin Only: Direct Google Drive Auto Backup & Restore */}
         {isSuperAdmin && (
           <Card style={styles.superAdminCard}>
             <View style={styles.superAdminHeaderRow}>
               <View style={styles.superAdminIconBox}>
-                <Ionicons name="cloud-upload" size={20} color="#7C3AED" />
+                <Ionicons name="logo-google" size={20} color="#7C3AED" />
               </View>
               <View style={{ flex: 1 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                   <Text style={styles.sectionTitle}>
-                    {language === 'hi' ? '🔐 सुपर एडमिन बैकअप व रिस्टोर' : '🔐 Super Admin Backup & Restore'}
+                    {language === 'hi' ? '☁️ Google Drive ऑटो बैकअप व रिस्टोर' : '☁️ Google Drive Auto Backup'}
                   </Text>
                   <View style={styles.superAdminBadge}>
                     <Text style={styles.superAdminBadgeText}>Admin Only</Text>
                   </View>
                 </View>
                 <Text style={styles.superAdminSubText}>
-                  {language === 'hi'
-                    ? 'केवल सोमवीर (सुपर एडमिन) के लिए: पूरा JSON बैकअप, रिस्टोर व Google Drive लिंक।'
-                    : 'Only for Super Admin: Full JSON Backup, Restore & Google Drive link.'}
+                  {driveConnected
+                    ? '✅ Google Drive कनेक्टेड है (KhataBook_Backups फ़ोल्डर)'
+                    : 'सभी शॉप का डेटा सीधे Google Drive पर सेव व रिस्टोर करें।'}
                 </Text>
+                {lastDriveBackup && (
+                  <Text style={[styles.superAdminSubText, { marginTop: 2, color: '#059669' }]}>
+                    अंतिम बैकअप: {new Date(lastDriveBackup).toLocaleString('en-IN')}
+                  </Text>
+                )}
               </View>
             </View>
 
-            <View style={{ gap: Spacing.sm, marginTop: Spacing.md }}>
+            {/* Auto Backup Switch */}
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: Spacing.md, paddingVertical: 6 }}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 13, fontWeight: '700', color: Colors.textPrimary }}>
+                  {language === 'hi' ? 'ऑटो बैकअप (Google Drive)' : 'Auto Backup'}
+                </Text>
+                <Text style={{ fontSize: 11, color: Colors.textSecondary }}>
+                  {language === 'hi' ? 'सभी शॉप का डेटा ऑटोमैटिक Google Drive पर सुरक्षित रखें' : 'Automatically backup all shops'}
+                </Text>
+              </View>
+              <Switch
+                value={autoBackupEnabled}
+                onValueChange={handleToggleAutoBackup}
+                trackColor={{ false: '#CBD5E1', true: Colors.primary }}
+              />
+            </View>
+
+            <View style={{ gap: Spacing.sm, marginTop: Spacing.sm }}>
+              {!driveConnected && (
+                <Button
+                  title={language === 'hi' ? '🔗 Google Drive कनेक्ट करें' : '🔗 Connect Google Drive'}
+                  onPress={handleConnectGoogleDrive}
+                  loading={backupLoading}
+                  variant="outline"
+                  size="md"
+                />
+              )}
+
               <Button
-                title={language === 'hi' ? '📥 फुल बैकअप डाउनलोड करें (JSON)' : '📥 Download Full Backup (JSON)'}
-                onPress={handleExportJsonBackup}
+                title={language === 'hi' ? '☁️ अभी Google Drive पर बैकअप लें (All Shops)' : '☁️ Backup Now to Google Drive'}
+                onPress={handleBackupNowToDrive}
                 loading={backupLoading}
                 variant="primary"
                 size="md"
               />
 
               <Button
-                title={language === 'hi' ? '📤 बैकअप से रिस्टोर करें (JSON)' : '📤 Restore from Backup (JSON)'}
-                onPress={() => {
-                  if (Platform.OS === 'web') {
-                    handlePickJsonFileWeb();
-                  } else {
-                    setRestoreModalVisible(true);
-                  }
-                }}
+                title={language === 'hi' ? '📥 Google Drive से रिस्टोर करें' : '📥 Restore from Google Drive'}
+                onPress={handleOpenDriveRestoreList}
                 loading={backupLoading}
                 variant="outline"
                 size="md"
               />
-            </View>
-
-            {/* Google Drive Backup Folder Link */}
-            <View style={{ marginTop: Spacing.md, paddingTop: Spacing.md, borderTopWidth: 1, borderTopColor: '#E2E8F0' }}>
-              <Input
-                label={language === 'hi' ? '☁️ Google Drive बैकअप फ़ोल्डर लिंक' : '☁️ Google Drive Backup Link'}
-                value={gDriveLink}
-                onChangeText={setGDriveLink}
-                placeholder="https://drive.google.com/drive/folders/..."
-                autoCapitalize="none"
-              />
-              <View style={{ flexDirection: 'row', gap: Spacing.sm }}>
-                <View style={{ flex: 1 }}>
-                  <Button
-                    title={language === 'hi' ? 'लिंक सेव करें' : 'Save Link'}
-                    onPress={handleSaveGDriveLink}
-                    loading={savingGDrive}
-                    variant="outline"
-                    size="sm"
-                  />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Button
-                    title={language === 'hi' ? 'Google Drive खोलें' : 'Open Drive'}
-                    onPress={handleOpenGDriveLink}
-                    variant="primary"
-                    size="sm"
-                    icon={<Ionicons name="open-outline" size={16} color="#FFFFFF" />}
-                  />
-                </View>
-              </View>
             </View>
           </Card>
         )}
@@ -1010,49 +1004,55 @@ export const SettingsScreen: React.FC = () => {
         onClose={() => setMpinModalVisible(false)}
       />
 
-      {/* Restore JSON Modal (for Mobile / Manual Paste) */}
+      {/* Google Drive Backups List Modal */}
       <Modal
-        visible={restoreModalVisible}
+        visible={driveFilesModalVisible}
         transparent
         animationType="slide"
-        onRequestClose={() => setRestoreModalVisible(false)}
+        onRequestClose={() => setDriveFilesModalVisible(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+          <View style={[styles.modalCard, { maxHeight: '80%' }]}>
             <View style={styles.modalHeader}>
-              <Text style={styles.sectionTitle}>📤 बैकअप रिस्टोर करें (JSON)</Text>
-              <TouchableOpacity onPress={() => setRestoreModalVisible(false)}>
+              <Text style={styles.sectionTitle}>☁️ Google Drive बैकअप चुनें</Text>
+              <TouchableOpacity onPress={() => setDriveFilesModalVisible(false)}>
                 <Ionicons name="close" size={22} color={Colors.textPrimary} />
               </TouchableOpacity>
             </View>
-            <Text style={styles.syncDesc}>
-              अपनी KhataBook_Backup_*.json फ़ाइल का पूरा टेक्स्ट नीचे पेस्ट करें:
-            </Text>
-            <TextInput
-              style={styles.jsonPasteInput}
-              multiline
-              numberOfLines={6}
-              placeholder='{"version": 1, "data": ...}'
-              value={restoreJsonText}
-              onChangeText={setRestoreJsonText}
-              textAlignVertical="top"
-            />
-            <View style={{ flexDirection: 'row', gap: Spacing.sm, marginTop: Spacing.md }}>
-              <View style={{ flex: 1 }}>
-                <Button
-                  title="रद्द करें"
-                  variant="outline"
-                  onPress={() => setRestoreModalVisible(false)}
-                />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Button
-                  title="रिस्टोर करें"
-                  loading={backupLoading}
-                  onPress={() => handleRestoreFromJson(restoreJsonText)}
-                />
-              </View>
-            </View>
+            <ScrollView showsVerticalScrollIndicator={false}>
+              {driveFiles.length === 0 ? (
+                <Text style={[styles.syncDesc, { textAlign: 'center', paddingVertical: 24 }]}>
+                  Google Drive में अभी कोई बैकअप फ़ाइल नहीं मिली।
+                </Text>
+              ) : (
+                driveFiles.map((f) => (
+                  <TouchableOpacity
+                    key={f.id}
+                    style={{
+                      paddingVertical: 12,
+                      borderBottomWidth: 1,
+                      borderBottomColor: '#F1F5F9',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                    }}
+                    onPress={() => handleRestoreDriveFile(f)}
+                  >
+                    <View style={{ flex: 1, paddingRight: 8 }}>
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: Colors.textPrimary }}>
+                        {f.name}
+                      </Text>
+                      <Text style={{ fontSize: 11, color: Colors.textSecondary, marginTop: 2 }}>
+                        {new Date(f.createdTime).toLocaleString('en-IN')}
+                      </Text>
+                    </View>
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: Colors.primary }}>
+                      रिस्टोर →
+                    </Text>
+                  </TouchableOpacity>
+                ))
+              )}
+            </ScrollView>
           </View>
         </View>
       </Modal>
