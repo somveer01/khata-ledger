@@ -8,6 +8,9 @@ import {
   Alert,
   Platform,
   Switch,
+  Linking,
+  Modal,
+  TextInput,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { Header } from '../../components/Header';
@@ -25,6 +28,7 @@ import { confirmAction, showAlert } from '../../utils/dialog';
 import { StoreSwitcherModal } from '../../components/StoreSwitcherModal';
 import { MpinSetupModal } from '../../components/MpinSetupModal';
 import { getBusinessIdFromEmail } from '../../utils/tenant';
+import { BackupService } from '../../services/backup';
 
 let deferredInstallPrompt: any = null;
 
@@ -74,6 +78,21 @@ export const SettingsScreen: React.FC = () => {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [isInstalled, setIsInstalled] = useState(false);
 
+  // Backup, Restore & Google Drive (Super Admin) + CSV Export
+  const [gDriveLink, setGDriveLink] = useState('');
+  const [savingGDrive, setSavingGDrive] = useState(false);
+  const [backupLoading, setBackupLoading] = useState(false);
+  const [restoreModalVisible, setRestoreModalVisible] = useState(false);
+  const [restoreJsonText, setRestoreJsonText] = useState('');
+
+  useEffect(() => {
+    if (business?.id && isSuperAdmin) {
+      BackupService.getGoogleDriveLink(business.id).then((link) => {
+        if (link) setGDriveLink(link);
+      });
+    }
+  }, [business?.id, isSuperAdmin]);
+
   useEffect(() => {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
       const isStandalone =
@@ -95,6 +114,129 @@ export const SettingsScreen: React.FC = () => {
 
   const handleLanguageChange = async (newLang: SupportedLanguage) => {
     await setLanguage(newLang);
+  };
+
+  const handleSaveGDriveLink = async () => {
+    if (!business || !isSuperAdmin) return;
+    setSavingGDrive(true);
+    try {
+      await BackupService.saveGoogleDriveLink(business.id, gDriveLink);
+      showAlert('सफल', 'Google Drive बैकअप लिंक सुरक्षित हो गया!', undefined, 'success');
+    } catch (err: any) {
+      showAlert('त्रुटि', err?.message || 'लिंक सेव करने में त्रुटि', undefined, 'danger');
+    } finally {
+      setSavingGDrive(false);
+    }
+  };
+
+  const handleOpenGDriveLink = async () => {
+    const url = gDriveLink.trim();
+    if (!url) {
+      showAlert('लिंक खाली है', 'कृपया पहले Google Drive फ़ोल्डर का लिंक डालकर सेव करें।', undefined, 'info');
+      return;
+    }
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      window.open(url, '_blank');
+    } else {
+      await Linking.openURL(url);
+    }
+  };
+
+  const handleExportJsonBackup = async () => {
+    if (!business || !isSuperAdmin) return;
+    setBackupLoading(true);
+    try {
+      const { json, filename, counts } = await BackupService.exportFullBusinessBackup(business.id, business.name);
+      await BackupService.downloadOrShareFile(json, filename, 'application/json');
+      showAlert(
+        'बैकअप तैयार है',
+        `फ़ाइल: ${filename}\nग्राहक: ${counts.customers} • लेन-देन: ${counts.transactions} • प्रोडक्ट: ${counts.products} • गल्ला क्लोज़िंग: ${counts.dailyClosings}`,
+        undefined,
+        'success'
+      );
+    } catch (err: any) {
+      showAlert('त्रुटि', err?.message || 'बैकअप बनाने में समस्या आई।', undefined, 'danger');
+    } finally {
+      setBackupLoading(false);
+    }
+  };
+
+  const handleRestoreFromJson = async (jsonStr: string) => {
+    if (!business || !isSuperAdmin) return;
+    if (!jsonStr.trim()) {
+      showAlert('त्रुटि', 'कृपया बैकअप JSON डेटा पेस्ट करें या फ़ाइल चुनें।', undefined, 'danger');
+      return;
+    }
+    setBackupLoading(true);
+    try {
+      const res = await BackupService.restoreFullBusinessBackup(jsonStr, business.id);
+      if (res.success && res.counts) {
+        setRestoreModalVisible(false);
+        setRestoreJsonText('');
+        showAlert(
+          'रिस्टोर सफल!',
+          `डेटा सफलतापूर्वक वापस आ गया:\nग्राहक: ${res.counts.customers} • लेन-देन: ${res.counts.transactions} • प्रोडक्ट: ${res.counts.products} • क्लोज़िंग: ${res.counts.dailyClosings}`,
+          undefined,
+          'success'
+        );
+      } else {
+        showAlert('त्रुटि', res.error || 'रिस्टोर विफल रहा।', undefined, 'danger');
+      }
+    } catch (err: any) {
+      showAlert('त्रुटि', err?.message || 'रिस्टोर करने में समस्या आई।', undefined, 'danger');
+    } finally {
+      setBackupLoading(false);
+    }
+  };
+
+  const handlePickJsonFileWeb = () => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json,application/json';
+    input.onchange = (e: any) => {
+      const file = e.target?.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const text = String(ev.target?.result || '');
+        if (text) {
+          confirmAction(
+            'बैकअप रिस्टोर करें?',
+            `क्या आप "${file.name}" से इस बिज़नेस का पूरा डेटा रिस्टोर करना चाहते हैं?`,
+            () => handleRestoreFromJson(text)
+          );
+        }
+      };
+      reader.readAsText(file);
+    };
+    input.click();
+  };
+
+  const handleExportCustomersCsv = async () => {
+    if (!business) return;
+    setBackupLoading(true);
+    try {
+      const { csv, filename } = await BackupService.exportCustomersLedgerCSV(business.id, business.name);
+      await BackupService.downloadOrShareFile(csv, filename, 'text/csv;charset=utf-8');
+    } catch (err: any) {
+      showAlert('त्रुटि', err?.message || 'Excel/CSV एक्सपोर्ट विफल।', undefined, 'danger');
+    } finally {
+      setBackupLoading(false);
+    }
+  };
+
+  const handleExportClosingsCsv = async () => {
+    if (!business) return;
+    setBackupLoading(true);
+    try {
+      const { csv, filename } = await BackupService.exportDailyClosingsCSV(business.id, business.name);
+      await BackupService.downloadOrShareFile(csv, filename, 'text/csv;charset=utf-8');
+    } catch (err: any) {
+      showAlert('त्रुटि', err?.message || 'Excel/CSV एक्सपोर्ट विफल।', undefined, 'danger');
+    } finally {
+      setBackupLoading(false);
+    }
   };
 
   const handleSaveBusiness = async () => {
@@ -736,6 +878,117 @@ export const SettingsScreen: React.FC = () => {
           </View>
         </Card>
 
+        {/* Excel / CSV Reports Export Card */}
+        <Card>
+          <Text style={styles.sectionTitle}>
+            📊 {language === 'hi' ? 'Excel / CSV रिपोर्ट एक्सपोर्ट' : 'Excel / CSV Reports Export'}
+          </Text>
+          <Text style={styles.syncDesc}>
+            {language === 'hi'
+              ? 'ग्राहक खाता बही और दैनिक गल्ला क्लोज़िंग की Excel (CSV) शीट डाउनलोड करें।'
+              : 'Download Customer Ledger and Daily Cash Closing reports as Excel-ready CSV.'}
+          </Text>
+          <View style={{ gap: Spacing.sm, marginTop: Spacing.sm }}>
+            <Button
+              title={language === 'hi' ? 'ग्राहक खाता बही (CSV / Excel)' : 'Customer Ledger (CSV)'}
+              onPress={handleExportCustomersCsv}
+              loading={backupLoading}
+              variant="outline"
+              size="md"
+              icon={<Ionicons name="document-text-outline" size={18} color={Colors.primary} />}
+            />
+            <Button
+              title={language === 'hi' ? 'दैनिक गल्ला क्लोज़िंग (CSV / Excel)' : 'Daily Cash Closing (CSV)'}
+              onPress={handleExportClosingsCsv}
+              loading={backupLoading}
+              variant="outline"
+              size="md"
+              icon={<Ionicons name="cash-outline" size={18} color={Colors.primary} />}
+            />
+          </View>
+        </Card>
+
+        {/* Super Admin Only: Full Backup, Restore & Google Drive Link */}
+        {isSuperAdmin && (
+          <Card style={styles.superAdminCard}>
+            <View style={styles.superAdminHeaderRow}>
+              <View style={styles.superAdminIconBox}>
+                <Ionicons name="cloud-upload" size={20} color="#7C3AED" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Text style={styles.sectionTitle}>
+                    {language === 'hi' ? '🔐 सुपर एडमिन बैकअप व रिस्टोर' : '🔐 Super Admin Backup & Restore'}
+                  </Text>
+                  <View style={styles.superAdminBadge}>
+                    <Text style={styles.superAdminBadgeText}>Admin Only</Text>
+                  </View>
+                </View>
+                <Text style={styles.superAdminSubText}>
+                  {language === 'hi'
+                    ? 'केवल सोमवीर (सुपर एडमिन) के लिए: पूरा JSON बैकअप, रिस्टोर व Google Drive लिंक।'
+                    : 'Only for Super Admin: Full JSON Backup, Restore & Google Drive link.'}
+                </Text>
+              </View>
+            </View>
+
+            <View style={{ gap: Spacing.sm, marginTop: Spacing.md }}>
+              <Button
+                title={language === 'hi' ? '📥 फुल बैकअप डाउनलोड करें (JSON)' : '📥 Download Full Backup (JSON)'}
+                onPress={handleExportJsonBackup}
+                loading={backupLoading}
+                variant="primary"
+                size="md"
+              />
+
+              <Button
+                title={language === 'hi' ? '📤 बैकअप से रिस्टोर करें (JSON)' : '📤 Restore from Backup (JSON)'}
+                onPress={() => {
+                  if (Platform.OS === 'web') {
+                    handlePickJsonFileWeb();
+                  } else {
+                    setRestoreModalVisible(true);
+                  }
+                }}
+                loading={backupLoading}
+                variant="outline"
+                size="md"
+              />
+            </View>
+
+            {/* Google Drive Backup Folder Link */}
+            <View style={{ marginTop: Spacing.md, paddingTop: Spacing.md, borderTopWidth: 1, borderTopColor: '#E2E8F0' }}>
+              <Input
+                label={language === 'hi' ? '☁️ Google Drive बैकअप फ़ोल्डर लिंक' : '☁️ Google Drive Backup Link'}
+                value={gDriveLink}
+                onChangeText={setGDriveLink}
+                placeholder="https://drive.google.com/drive/folders/..."
+                autoCapitalize="none"
+              />
+              <View style={{ flexDirection: 'row', gap: Spacing.sm }}>
+                <View style={{ flex: 1 }}>
+                  <Button
+                    title={language === 'hi' ? 'लिंक सेव करें' : 'Save Link'}
+                    onPress={handleSaveGDriveLink}
+                    loading={savingGDrive}
+                    variant="outline"
+                    size="sm"
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Button
+                    title={language === 'hi' ? 'Google Drive खोलें' : 'Open Drive'}
+                    onPress={handleOpenGDriveLink}
+                    variant="primary"
+                    size="sm"
+                    icon={<Ionicons name="open-outline" size={16} color="#FFFFFF" />}
+                  />
+                </View>
+              </View>
+            </View>
+          </Card>
+        )}
+
         {/* App Info Footer */}
         <View style={styles.appFooter}>
           <Text style={styles.appNameText}>{t('versionFooter', language)}</Text>
@@ -756,6 +1009,53 @@ export const SettingsScreen: React.FC = () => {
         mode={mpinModalMode}
         onClose={() => setMpinModalVisible(false)}
       />
+
+      {/* Restore JSON Modal (for Mobile / Manual Paste) */}
+      <Modal
+        visible={restoreModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setRestoreModalVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.sectionTitle}>📤 बैकअप रिस्टोर करें (JSON)</Text>
+              <TouchableOpacity onPress={() => setRestoreModalVisible(false)}>
+                <Ionicons name="close" size={22} color={Colors.textPrimary} />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.syncDesc}>
+              अपनी KhataBook_Backup_*.json फ़ाइल का पूरा टेक्स्ट नीचे पेस्ट करें:
+            </Text>
+            <TextInput
+              style={styles.jsonPasteInput}
+              multiline
+              numberOfLines={6}
+              placeholder='{"version": 1, "data": ...}'
+              value={restoreJsonText}
+              onChangeText={setRestoreJsonText}
+              textAlignVertical="top"
+            />
+            <View style={{ flexDirection: 'row', gap: Spacing.sm, marginTop: Spacing.md }}>
+              <View style={{ flex: 1 }}>
+                <Button
+                  title="रद्द करें"
+                  variant="outline"
+                  onPress={() => setRestoreModalVisible(false)}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Button
+                  title="रिस्टोर करें"
+                  loading={backupLoading}
+                  onPress={() => handleRestoreFromJson(restoreJsonText)}
+                />
+              </View>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 };
@@ -1084,5 +1384,36 @@ const styles = StyleSheet.create({
   timeoutChipTextSelected: {
     color: Colors.primary,
     fontWeight: '700',
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: Spacing.md,
+  },
+  modalCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: BorderRadius.lg,
+    padding: Spacing.md,
+    width: '100%',
+    maxWidth: 480,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: Spacing.sm,
+  },
+  jsonPasteInput: {
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: BorderRadius.md,
+    padding: Spacing.sm,
+    fontSize: 12,
+    minHeight: 120,
+    backgroundColor: '#F8FAFC',
+    color: Colors.textPrimary,
+    marginTop: Spacing.xs,
   },
 });
