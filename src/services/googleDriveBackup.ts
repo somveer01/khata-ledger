@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { db, isFirebaseConfigured } from './firebase';
 import { BackupService } from './backup';
+import { Business } from '../types';
 
 const APPS_SCRIPT_URL_KEY = '@khata_gas_backup_url';
 const LAST_BACKUP_AT_KEY = '@khata_gas_last_backup_at';
@@ -94,6 +95,113 @@ export const GoogleDriveBackupService = {
         };
       }
       return { success: false, message: msg || 'कनेक्शन टेस्ट विफल रहा।' };
+    }
+  },
+
+  async uploadSingleShopBackupToDrive(biz: Business): Promise<{
+    success: boolean;
+    fileName?: string;
+    counts?: { shops: number; customers: number; transactions: number; dailyClosings: number };
+    error?: string;
+  }> {
+    try {
+      const url = (await this.getScriptUrl(biz.id)).trim();
+      if (!url || !url.startsWith('https://script.google.com/')) {
+        return { success: false, error: 'कृपया पहले Google Apps Script URL डालकर सेव करें।' };
+      }
+
+      const { json, counts } = await BackupService.exportSingleShopBackup(biz);
+      const now = new Date();
+      const stamp = `${now.toISOString().split('T')[0]}_${String(now.getHours()).padStart(2, '0')}-${String(
+        now.getMinutes()
+      ).padStart(2, '0')}`;
+      const safeName = (biz.name || 'Shop').replace(/[^a-zA-Z0-9\u0900-\u097F_-]/g, '_');
+      const fileName = `KhataBook_${safeName}_${stamp}.json`;
+
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'text/plain;charset=utf-8',
+        },
+        body: JSON.stringify({
+          action: 'backup',
+          fileName,
+          content: json,
+          data: JSON.parse(json),
+        }),
+      });
+
+      if (!res.ok) {
+        return { success: false, error: `अपलोड विफल (HTTP ${res.status})` };
+      }
+
+      await AsyncStorage.setItem(LAST_BACKUP_AT_KEY, now.toISOString());
+      return { success: true, fileName, counts };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Google Drive बैकअप विफल रहा।' };
+    }
+  },
+
+  async fetchDriveBackupContent(fileId: string, businessId?: string): Promise<{
+    success: boolean;
+    jsonText?: string;
+    shopsInFile?: Array<{ id: string; name: string; customers: number; transactions: number }>;
+    isMaster?: boolean;
+    error?: string;
+  }> {
+    try {
+      const url = (await this.getScriptUrl(businessId)).trim();
+      if (!url || !url.startsWith('https://script.google.com/')) {
+        return { success: false, error: 'Google Apps Script URL नहीं मिला।' };
+      }
+
+      const sep = url.includes('?') ? '&' : '?';
+      const res = await fetch(`${url}${sep}action=restore&fileId=${encodeURIComponent(fileId)}`);
+      if (!res.ok) {
+        return { success: false, error: `फ़ाइल डाउनलोड विफल (HTTP ${res.status})` };
+      }
+
+      const rawText = await res.text();
+      let jsonText = rawText;
+      try {
+        const parsed = JSON.parse(rawText);
+        if (parsed && parsed.content && typeof parsed.content === 'string') {
+          jsonText = parsed.content;
+        } else if (parsed && parsed.data && (parsed.data.version || parsed.data.shops)) {
+          jsonText = JSON.stringify(parsed.data);
+        }
+      } catch {
+        // rawText itself is JSON
+      }
+
+      const parsedBackup = JSON.parse(jsonText);
+      const shopsInFile: Array<{ id: string; name: string; customers: number; transactions: number }> = [];
+      let isMaster = false;
+
+      if (parsedBackup.version === 2 && Array.isArray(parsedBackup.shops)) {
+        isMaster = true;
+        for (const s of parsedBackup.shops) {
+          if (s?.business?.id) {
+            shopsInFile.push({
+              id: s.business.id,
+              name: s.business.name || s.business.id,
+              customers: Array.isArray(s.data?.customers) ? s.data.customers.length : 0,
+              transactions: Array.isArray(s.data?.transactions) ? s.data.transactions.length : 0,
+            });
+          }
+        }
+      } else if (parsedBackup.businessId && parsedBackup.data) {
+        shopsInFile.push({
+          id: parsedBackup.businessId,
+          name: parsedBackup.businessName || parsedBackup.businessId,
+          customers: Array.isArray(parsedBackup.data.customers) ? parsedBackup.data.customers.length : 0,
+          transactions: Array.isArray(parsedBackup.data.transactions) ? parsedBackup.data.transactions.length : 0,
+        });
+      }
+
+      return { success: true, jsonText, shopsInFile, isMaster };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'फ़ाइल पढ़ने में त्रुटि हुई।' };
     }
   },
 

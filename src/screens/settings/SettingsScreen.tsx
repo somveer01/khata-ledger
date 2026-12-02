@@ -87,6 +87,12 @@ export const SettingsScreen: React.FC = () => {
   const [backupLoading, setBackupLoading] = useState(false);
   const [driveFilesModalVisible, setDriveFilesModalVisible] = useState(false);
   const [driveFiles, setDriveFiles] = useState<DriveBackupFile[]>([]);
+  const [selectedDriveBackup, setSelectedDriveBackup] = useState<{
+    file: DriveBackupFile;
+    jsonText: string;
+    shops: Array<{ id: string; name: string; customers: number; transactions: number }>;
+    isMaster: boolean;
+  } | null>(null);
 
   useEffect(() => {
     if (isSuperAdmin) {
@@ -167,9 +173,30 @@ export const SettingsScreen: React.FC = () => {
     }
   };
 
+  const handleBackupSingleShopToDrive = async () => {
+    if (!isSuperAdmin || !business) return;
+    setBackupLoading(true);
+    try {
+      const res = await GoogleDriveBackupService.uploadSingleShopBackupToDrive(business);
+      if (res.success && res.counts) {
+        showAlert(
+          'शॉप बैकअप सफल!',
+          `शॉप: ${business.name}\nफ़ाइल: ${res.fileName}\nग्राहक: ${res.counts.customers} • लेन-देन: ${res.counts.transactions} • क्लोज़िंग: ${res.counts.dailyClosings}`,
+          undefined,
+          'success'
+        );
+      } else {
+        showAlert('त्रुटि', res.error || 'शॉप बैकअप विफल रहा।', undefined, 'danger');
+      }
+    } finally {
+      setBackupLoading(false);
+    }
+  };
+
   const handleOpenDriveRestoreList = async () => {
     if (!isSuperAdmin) return;
     setBackupLoading(true);
+    setSelectedDriveBackup(null);
     try {
       const res = await GoogleDriveBackupService.listDriveBackups();
       if (res.success) {
@@ -183,16 +210,65 @@ export const SettingsScreen: React.FC = () => {
     }
   };
 
-  const handleRestoreDriveFile = (file: DriveBackupFile) => {
+  const handleSelectDriveFile = async (file: DriveBackupFile) => {
+    setBackupLoading(true);
+    try {
+      const res = await GoogleDriveBackupService.fetchDriveBackupContent(file.id, business?.id);
+      if (res.success && res.jsonText) {
+        setSelectedDriveBackup({
+          file,
+          jsonText: res.jsonText,
+          shops: res.shopsInFile || [],
+          isMaster: Boolean(res.isMaster),
+        });
+      } else {
+        showAlert('त्रुटि', res.error || 'फ़ाइल पढ़ने में त्रुटि हुई।', undefined, 'danger');
+      }
+    } finally {
+      setBackupLoading(false);
+    }
+  };
+
+  const handleRestoreSingleShopFromSelected = (shop: { id: string; name: string }) => {
+    if (!selectedDriveBackup) return;
     confirmAction(
-      'Google Drive से रिस्टोर करें?',
-      `क्या आप "${file.name}" से सभी शॉप का डेटा ठीक इसी पॉइंट पर रिस्टोर करना चाहते हैं?`,
+      `केवल "${shop.name}" रिस्टोर करें?`,
+      `क्या आप "${selectedDriveBackup.file.name}" से केवल "${shop.name}" का डेटा रिस्टोर करना चाहते हैं? बाकी किसी शॉप के डेटा में कोई बदलाव नहीं होगा।`,
       async () => {
         setBackupLoading(true);
         try {
-          const res = await GoogleDriveBackupService.restoreFromDriveFile(file.id);
+          const res = await BackupService.restoreSingleShopFromBackup(selectedDriveBackup.jsonText, shop.id);
           if (res.success && res.counts) {
             setDriveFilesModalVisible(false);
+            setSelectedDriveBackup(null);
+            showAlert(
+              'शॉप रिस्टोर सफल!',
+              `"${shop.name}" का डेटा रिस्टोर हो गया:\nग्राहक: ${res.counts.customers} • लेन-देन: ${res.counts.transactions} • क्लोज़िंग: ${res.counts.dailyClosings}`,
+              undefined,
+              'success'
+            );
+          } else {
+            showAlert('त्रुटि', res.error || 'रिस्टोर विफल रहा।', undefined, 'danger');
+          }
+        } finally {
+          setBackupLoading(false);
+        }
+      }
+    );
+  };
+
+  const handleRestoreAllShopsFromSelected = () => {
+    if (!selectedDriveBackup) return;
+    confirmAction(
+      'सभी शॉप एक साथ रिस्टोर करें?',
+      `क्या आप "${selectedDriveBackup.file.name}" से सभी ${selectedDriveBackup.shops.length} शॉप का डेटा रिस्टोर करना चाहते हैं?`,
+      async () => {
+        setBackupLoading(true);
+        try {
+          const res = await BackupService.restoreAllShopsMasterBackup(selectedDriveBackup.jsonText);
+          if (res.success && res.counts) {
+            setDriveFilesModalVisible(false);
+            setSelectedDriveBackup(null);
             showAlert(
               'मास्टर रिस्टोर सफल!',
               `सभी शॉप का डेटा वापस आ गया:\nकुल शॉप: ${res.counts.shops} • ग्राहक: ${res.counts.customers} • लेन-देन: ${res.counts.transactions} • क्लोज़िंग: ${res.counts.dailyClosings}`,
@@ -1015,6 +1091,32 @@ export const SettingsScreen: React.FC = () => {
                   : `सभी ${totalShopsCount || ''} शॉप का Google Drive पर बैकअप लें (1-Click)`}
               </Text>
             </TouchableOpacity>
+
+            {/* Single Current Shop Backup Button */}
+            {business && (
+              <TouchableOpacity
+                onPress={handleBackupSingleShopToDrive}
+                disabled={backupLoading}
+                style={{
+                  backgroundColor: '#FFFFFF',
+                  borderWidth: 1,
+                  borderColor: '#15803D',
+                  borderRadius: 10,
+                  paddingVertical: 10,
+                  paddingHorizontal: 14,
+                  marginTop: Spacing.xs,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                }}
+              >
+                <Ionicons name="storefront-outline" size={16} color="#15803D" />
+                <Text style={{ color: '#15803D', fontSize: 12, fontWeight: '800' }}>
+                  सिर्फ़ इस शॉप ({business.name}) का बैकअप लें
+                </Text>
+              </TouchableOpacity>
+            )}
           </Card>
         )}
 
@@ -1039,55 +1141,136 @@ export const SettingsScreen: React.FC = () => {
         onClose={() => setMpinModalVisible(false)}
       />
 
-      {/* Google Drive Backups List Modal */}
+      {/* Google Drive Backups List & Shop-Wise Restore Modal */}
       <Modal
         visible={driveFilesModalVisible}
         transparent
         animationType="slide"
-        onRequestClose={() => setDriveFilesModalVisible(false)}
+        onRequestClose={() => {
+          setDriveFilesModalVisible(false);
+          setSelectedDriveBackup(null);
+        }}
       >
         <View style={styles.modalOverlay}>
-          <View style={[styles.modalCard, { maxHeight: '80%' }]}>
+          <View style={[styles.modalCard, { maxHeight: '85%' }]}>
             <View style={styles.modalHeader}>
-              <Text style={styles.sectionTitle}>☁️ Google Drive बैकअप चुनें</Text>
-              <TouchableOpacity onPress={() => setDriveFilesModalVisible(false)}>
+              <Text style={styles.sectionTitle}>
+                {selectedDriveBackup ? '🏪 किस शॉप को रिस्टोर करें?' : '☁️ Google Drive बैकअप चुनें'}
+              </Text>
+              <TouchableOpacity
+                onPress={() => {
+                  setDriveFilesModalVisible(false);
+                  setSelectedDriveBackup(null);
+                }}
+              >
                 <Ionicons name="close" size={22} color={Colors.textPrimary} />
               </TouchableOpacity>
             </View>
-            <ScrollView showsVerticalScrollIndicator={false}>
-              {driveFiles.length === 0 ? (
-                <Text style={[styles.syncDesc, { textAlign: 'center', paddingVertical: 24 }]}>
-                  Google Drive में अभी कोई बैकअप फ़ाइल नहीं मिली।
+
+            {selectedDriveBackup ? (
+              <ScrollView showsVerticalScrollIndicator={false}>
+                <TouchableOpacity
+                  onPress={() => setSelectedDriveBackup(null)}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: Spacing.sm }}
+                >
+                  <Ionicons name="arrow-back" size={16} color={Colors.primary} />
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: Colors.primary }}>
+                    वापस बैकअप सूची पर जाएं
+                  </Text>
+                </TouchableOpacity>
+
+                <Text style={{ fontSize: 11, color: Colors.textSecondary, marginBottom: Spacing.sm }}>
+                  फ़ाइल: {selectedDriveBackup.file.name}
                 </Text>
-              ) : (
-                driveFiles.map((f) => (
-                  <TouchableOpacity
-                    key={f.id}
+
+                {selectedDriveBackup.shops.map((s) => (
+                  <View
+                    key={s.id}
                     style={{
-                      paddingVertical: 12,
-                      borderBottomWidth: 1,
-                      borderBottomColor: '#F1F5F9',
+                      paddingVertical: 10,
+                      paddingHorizontal: 12,
+                      backgroundColor: '#F8FAFC',
+                      borderRadius: 8,
+                      borderWidth: 1,
+                      borderColor: '#E2E8F0',
+                      marginBottom: 8,
                       flexDirection: 'row',
                       alignItems: 'center',
                       justifyContent: 'space-between',
                     }}
-                    onPress={() => handleRestoreDriveFile(f)}
                   >
                     <View style={{ flex: 1, paddingRight: 8 }}>
-                      <Text style={{ fontSize: 13, fontWeight: '700', color: Colors.textPrimary }}>
-                        {f.name}
+                      <Text style={{ fontSize: 13, fontWeight: '800', color: Colors.textPrimary }}>
+                        🏪 {s.name}
                       </Text>
                       <Text style={{ fontSize: 11, color: Colors.textSecondary, marginTop: 2 }}>
-                        {new Date(f.createdTime).toLocaleString('en-IN')}
+                        ग्राहक: {s.customers} • लेन-देन: {s.transactions}
                       </Text>
                     </View>
-                    <Text style={{ fontSize: 12, fontWeight: '800', color: Colors.primary }}>
-                      रिस्टोर →
-                    </Text>
-                  </TouchableOpacity>
-                ))
-              )}
-            </ScrollView>
+                    <TouchableOpacity
+                      onPress={() => handleRestoreSingleShopFromSelected(s)}
+                      disabled={backupLoading}
+                      style={{
+                        backgroundColor: Colors.primary,
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: 6,
+                      }}
+                    >
+                      <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }}>
+                        रिस्टोर करें
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                ))}
+
+                {selectedDriveBackup.isMaster && selectedDriveBackup.shops.length > 1 && (
+                  <Button
+                    title={`सभी ${selectedDriveBackup.shops.length} शॉप एक साथ रिस्टोर करें`}
+                    onPress={handleRestoreAllShopsFromSelected}
+                    loading={backupLoading}
+                    variant="outline"
+                    size="sm"
+                    style={{ marginTop: Spacing.sm }}
+                  />
+                )}
+              </ScrollView>
+            ) : (
+              <ScrollView showsVerticalScrollIndicator={false}>
+                {driveFiles.length === 0 ? (
+                  <Text style={[styles.syncDesc, { textAlign: 'center', paddingVertical: 24 }]}>
+                    Google Drive में अभी कोई बैकअप फ़ाइल नहीं मिली।
+                  </Text>
+                ) : (
+                  driveFiles.map((f) => (
+                    <TouchableOpacity
+                      key={f.id}
+                      style={{
+                        paddingVertical: 12,
+                        borderBottomWidth: 1,
+                        borderBottomColor: '#F1F5F9',
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                      }}
+                      onPress={() => handleSelectDriveFile(f)}
+                    >
+                      <View style={{ flex: 1, paddingRight: 8 }}>
+                        <Text style={{ fontSize: 13, fontWeight: '700', color: Colors.textPrimary }}>
+                          {f.name}
+                        </Text>
+                        <Text style={{ fontSize: 11, color: Colors.textSecondary, marginTop: 2 }}>
+                          {new Date(f.createdTime).toLocaleString('en-IN')}
+                        </Text>
+                      </View>
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: Colors.primary }}>
+                        खोलें →
+                      </Text>
+                    </TouchableOpacity>
+                  ))
+                )}
+              </ScrollView>
+            )}
           </View>
         </View>
       </Modal>

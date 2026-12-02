@@ -74,6 +74,103 @@ export const BackupService = {
     }
   },
 
+  async exportSingleShopBackup(biz: Business): Promise<{
+    json: string;
+    filename: string;
+    counts: { shops: number; customers: number; transactions: number; dailyClosings: number };
+  }> {
+    const [
+      customers,
+      transactions,
+      products,
+      suppliers,
+      purchases,
+      supplierPayments,
+      stockAdjustments,
+      dailyExpenses,
+      dailyClosings,
+    ] = await Promise.all([
+      StorageService.getCustomers(biz.id),
+      StorageService.getTransactions(biz.id),
+      StorageService.getProducts(biz.id),
+      StorageService.getSuppliers(biz.id),
+      StorageService.getPurchases(biz.id),
+      StorageService.getSupplierPayments(biz.id),
+      StorageService.getStockAdjustments(biz.id),
+      StorageService.getDailyExpenses(biz.id),
+      StorageService.getDailyCashClosings(biz.id),
+    ]);
+
+    const payload: FullBackupPayload = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      businessId: biz.id,
+      businessName: biz.name,
+      data: {
+        customers,
+        transactions,
+        products,
+        suppliers,
+        purchases,
+        supplierPayments,
+        stockAdjustments,
+        dailyExpenses,
+        dailyClosings,
+      },
+    };
+
+    const safeName = (biz.name || 'Shop').replace(/[^a-zA-Z0-9\u0900-\u097F_-]/g, '_');
+    const dateStr = new Date().toISOString().split('T')[0];
+    const filename = `KhataBook_${safeName}_${dateStr}.json`;
+
+    return {
+      json: JSON.stringify(payload, null, 2),
+      filename,
+      counts: {
+        shops: 1,
+        customers: customers.length,
+        transactions: transactions.length,
+        dailyClosings: dailyClosings.length,
+      },
+    };
+  },
+
+  async restoreSingleShopFromBackup(
+    jsonString: string,
+    shopIdToRestore: string
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    counts?: { shops: number; customers: number; transactions: number; dailyClosings: number };
+  }> {
+    try {
+      const parsed = JSON.parse(jsonString);
+      if (!parsed || typeof parsed !== 'object') {
+        return { success: false, error: 'अमान्य बैकअप फ़ाइल।' };
+      }
+
+      if (parsed.version === 2 && Array.isArray(parsed.shops)) {
+        const shopEntry = parsed.shops.find((s: any) => s?.business?.id === shopIdToRestore);
+        if (!shopEntry) {
+          return { success: false, error: 'इस बैकअप फ़ाइल में चुनी गई शॉप नहीं मिली।' };
+        }
+        const singlePayload: FullBackupPayload = {
+          version: 1,
+          exportedAt: parsed.exportedAt || new Date().toISOString(),
+          businessId: shopEntry.business.id,
+          businessName: shopEntry.business.name,
+          data: shopEntry.data,
+        };
+        await StorageService.saveBusiness(shopEntry.business);
+        return await this.restoreAllShopsMasterBackup(JSON.stringify(singlePayload), shopEntry.business.id);
+      }
+
+      return await this.restoreAllShopsMasterBackup(jsonString, shopIdToRestore);
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'शॉप रिस्टोर करने में त्रुटि हुई।' };
+    }
+  },
+
   async exportAllShopsMasterBackup(): Promise<{
     json: string;
     filename: string;
