@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import { AppState, AppStateStatus } from 'react-native';
 import { Business, SupportedLanguage, AppUser } from '../types';
 import { StorageService } from '../services/storage';
 import { DataRepository } from '../services/db';
@@ -6,6 +7,7 @@ import { isFirebaseConfigured } from '../services/firebase';
 import { AuthService } from '../services/auth';
 import { AuthModal } from '../components/AuthModal';
 import { isSuperAdmin as checkIsSuperAdmin, getBusinessIdFromEmail } from '../utils/tenant';
+import { GoogleDriveBackupService } from '../services/googleDriveBackup';
 
 interface AppContextType {
   business: Business | null;
@@ -71,6 +73,30 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   // Super Admin Multi-Store States
   const [availableBusinesses, setAvailableBusinesses] = useState<Business[]>([]);
   const isSuperAdmin = checkIsSuperAdmin(user?.email);
+
+  // Super Admin 24h Auto-Backup (runs after 12:30 AM IST, retries every 15 mins if failed)
+  useEffect(() => {
+    if (!isSuperAdmin) return;
+    const bizId = business?.id;
+    const initialTimer = setTimeout(() => {
+      GoogleDriveBackupService.checkAndRunScheduledAutoBackup(bizId).catch(() => {});
+    }, 5000);
+    const interval = setInterval(() => {
+      GoogleDriveBackupService.checkAndRunScheduledAutoBackup(bizId).catch(() => {});
+    }, 15 * 60 * 1000);
+
+    const sub = AppState.addEventListener('change', (nextState: AppStateStatus) => {
+      if (nextState === 'active') {
+        GoogleDriveBackupService.checkAndRunScheduledAutoBackup(bizId).catch(() => {});
+      }
+    });
+
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(interval);
+      sub.remove();
+    };
+  }, [isSuperAdmin, business?.id]);
 
   const refreshAvailableBusinesses = async () => {
     if (checkIsSuperAdmin(user?.email)) {

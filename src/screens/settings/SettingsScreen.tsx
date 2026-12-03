@@ -1006,6 +1006,11 @@ export const SettingsScreen: React.FC = () => {
                     ? '✓ एडमिन Google Drive से कनेक्टेड है'
                     : 'कृपया Google Apps Script URL डालकर सेव करें'}
                 </Text>
+                {scriptUrl.trim() ? (
+                  <Text style={{ fontSize: 11, color: '#047857', marginTop: 2 }}>
+                    🕒 ऑटो-बैकअप: रोज़ रात 12:30 AM के बाद (विफल होने पर स्वतः रिट्राई)
+                  </Text>
+                ) : null}
               </View>
               <TouchableOpacity
                 onPress={handleOpenDriveRestoreList}

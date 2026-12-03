@@ -4,9 +4,13 @@ import { db, isFirebaseConfigured } from './firebase';
 import { BackupService } from './backup';
 import { DataRepository } from './db';
 import { Business } from '../types';
+import { getISTNowInfo } from '../utils/date';
 
 const APPS_SCRIPT_URL_KEY = '@khata_gas_backup_url';
 const LAST_BACKUP_AT_KEY = '@khata_gas_last_backup_at';
+const AUTO_BACKUP_DONE_DATE_KEY = '@khata_gas_auto_backup_done_date';
+
+let isAutoBackupRunning = false;
 
 export interface DriveBackupFile {
   id: string;
@@ -64,6 +68,39 @@ export const GoogleDriveBackupService = {
 
   async getLastBackupTime(): Promise<string | null> {
     return AsyncStorage.getItem(LAST_BACKUP_AT_KEY);
+  },
+
+  async getAutoBackupDoneDate(): Promise<string | null> {
+    return AsyncStorage.getItem(AUTO_BACKUP_DONE_DATE_KEY);
+  },
+
+  /**
+   * Runs once per 24 hours after 12:30 AM IST.
+   * If any shop fails to upload (network/offline), it does NOT mark the day done
+   * so the next retry (15-min interval or app resume) will try again until all shops succeed.
+   */
+  async checkAndRunScheduledAutoBackup(businessId?: string): Promise<void> {
+    if (isAutoBackupRunning) return;
+    try {
+      const url = (await this.getScriptUrl(businessId)).trim();
+      if (!url || !url.startsWith('https://script.google.com/')) return;
+
+      const ist = getISTNowInfo();
+      if (!ist.isPast1230AM) return;
+
+      const doneDate = await AsyncStorage.getItem(AUTO_BACKUP_DONE_DATE_KEY);
+      if (doneDate === ist.dateStr) return;
+
+      isAutoBackupRunning = true;
+      const res = await this.uploadAllShopsIndividuallyToDrive(businessId);
+      if (res.totalShops > 0 && res.failCount === 0) {
+        await AsyncStorage.setItem(AUTO_BACKUP_DONE_DATE_KEY, ist.dateStr);
+      }
+    } catch (err) {
+      console.warn('Scheduled auto backup error (will retry):', err);
+    } finally {
+      isAutoBackupRunning = false;
+    }
   },
 
   async testConnection(urlOverride?: string): Promise<{ success: boolean; message: string }> {
@@ -218,6 +255,13 @@ export const GoogleDriveBackupService = {
             transactions: 0,
             error: res.error || 'अपलोड विफल',
           });
+        }
+      }
+
+      if (allBusinesses.length > 0 && failCount === 0) {
+        const ist = getISTNowInfo();
+        if (ist.isPast1230AM) {
+          await AsyncStorage.setItem(AUTO_BACKUP_DONE_DATE_KEY, ist.dateStr);
         }
       }
 

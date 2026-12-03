@@ -36,6 +36,24 @@ export function isDayPast9PM(targetDate: string): boolean {
 }
 
 /**
+ * Returns current IST date (YYYY-MM-DD), hours, minutes, and whether current IST time is >= 12:30 AM (00:30).
+ */
+export function getISTNowInfo(): { dateStr: string; hours: number; minutes: number; isPast1230AM: boolean } {
+  const now = new Date();
+  const utcOffset = now.getTime() + now.getTimezoneOffset() * 60000;
+  const istOffset = 5.5 * 3600000;
+  const istDate = new Date(utcOffset + istOffset);
+  const hours = istDate.getHours();
+  const minutes = istDate.getMinutes();
+  return {
+    dateStr: format(istDate, 'yyyy-MM-dd'),
+    hours,
+    minutes,
+    isPast1230AM: hours > 0 || (hours === 0 && minutes >= 30),
+  };
+}
+
+/**
  * Formats a date string (ISO or YYYY-MM-DD) into DD/MMM/YYYY (e.g., 14/Jun/2026)
  */
 export function formatDisplayDate(dateInput: string | Date | undefined): string {
