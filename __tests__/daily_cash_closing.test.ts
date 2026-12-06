@@ -268,4 +268,120 @@ describe('Daily Cash Closing Reconciliation Tests', () => {
     expect(toRupees(expTx!.amountPaise)).toBe(80);
     expect(expTx!.partyName).toBe('चाय नाश्ता');
   });
+
+  test('Customer-wise net adjustment: 4 items (₹100 each = ₹400) with ₹500 received on 4th item adjusts same-day udhaar and splits excess to recovery', async () => {
+    const custId = 'cust_multi_item_farmer';
+    await StorageService.saveTransactions(testBizId, [
+      {
+        id: 'tx_item_1',
+        businessId: testBizId,
+        customerId: custId,
+        type: 'CREDIT_SALE',
+        amountPaise: toPaise(100),
+        description: 'Item 1',
+        date: targetDate,
+        createdAt: '2026-11-23T10:00:00Z',
+      },
+      {
+        id: 'tx_item_2',
+        businessId: testBizId,
+        customerId: custId,
+        type: 'CREDIT_SALE',
+        amountPaise: toPaise(100),
+        description: 'Item 2',
+        date: targetDate,
+        createdAt: '2026-11-23T10:05:00Z',
+      },
+      {
+        id: 'tx_item_3',
+        businessId: testBizId,
+        customerId: custId,
+        type: 'CREDIT_SALE',
+        amountPaise: toPaise(100),
+        description: 'Item 3',
+        date: targetDate,
+        createdAt: '2026-11-23T10:10:00Z',
+      },
+      {
+        id: 'tx_item_4',
+        businessId: testBizId,
+        customerId: custId,
+        type: 'CREDIT_SALE',
+        amountPaise: toPaise(100),
+        receivedAmountPaise: toPaise(500),
+        paymentMethod: 'CASH',
+        description: 'Item 4',
+        date: targetDate,
+        createdAt: '2026-11-23T10:15:00Z',
+      },
+      {
+        id: 'tx_pay_item_4',
+        businessId: testBizId,
+        customerId: custId,
+        type: 'PAYMENT',
+        amountPaise: toPaise(500),
+        paymentMethod: 'CASH',
+        referenceNumber: 'tx_item_4',
+        description: 'Payment at sale',
+        date: targetDate,
+        createdAt: '2026-11-23T10:15:01Z',
+      },
+    ]);
+
+    const summary = await DataRepository.calculateDailyCashSummary(testBizId, targetDate);
+
+    // Total Billed = ₹400, Total Cash Received = ₹500
+    expect(toRupees(summary.totalDaySalesPaise)).toBe(400);
+    expect(toRupees(summary.creditSalesPaise)).toBe(0);
+    expect(toRupees(summary.cashSalesPaise)).toBe(400);
+    expect(toRupees(summary.cashRecoveriesPaise)).toBe(100);
+    expect(toRupees(summary.totalDayCollectionsPaise)).toBe(500);
+    expect(toRupees(summary.expectedCashPaise)).toBe(500);
+  });
+
+  test('Single-item over-payment (₹100 item with ₹500 received) splits into ₹100 Cash Sale + ₹400 Recovery', async () => {
+    const custId = 'cust_overpay_farmer';
+    await StorageService.saveTransactions(testBizId, [
+      {
+        id: 'tx_single_overpay',
+        businessId: testBizId,
+        customerId: custId,
+        type: 'CREDIT_SALE',
+        amountPaise: toPaise(100),
+        receivedAmountPaise: toPaise(500),
+        paymentMethod: 'CASH',
+        description: 'Seed Packet',
+        date: targetDate,
+        createdAt: '2026-11-23T12:00:00Z',
+      },
+      {
+        id: 'tx_pay_single_overpay',
+        businessId: testBizId,
+        customerId: custId,
+        type: 'PAYMENT',
+        amountPaise: toPaise(500),
+        paymentMethod: 'CASH',
+        referenceNumber: 'tx_single_overpay',
+        description: 'Payment at sale',
+        date: targetDate,
+        createdAt: '2026-11-23T12:00:01Z',
+      },
+    ]);
+
+    const summary = await DataRepository.calculateDailyCashSummary(testBizId, targetDate);
+
+    expect(toRupees(summary.totalDaySalesPaise)).toBe(100);
+    expect(toRupees(summary.creditSalesPaise)).toBe(0);
+    expect(toRupees(summary.cashSalesPaise)).toBe(100);
+    expect(toRupees(summary.cashRecoveriesPaise)).toBe(400);
+    expect(toRupees(summary.totalDayCollectionsPaise)).toBe(500);
+    expect(toRupees(summary.expectedCashPaise)).toBe(500);
+
+    const cashSaleTx = summary.dayTransactions.find((t) => t.id === 'tx_single_overpay_cash');
+    const excessRecTx = summary.dayTransactions.find((t) => t.id === 'tx_single_overpay_excess_rec');
+    expect(cashSaleTx).toBeDefined();
+    expect(toRupees(cashSaleTx!.amountPaise)).toBe(100);
+    expect(excessRecTx).toBeDefined();
+    expect(toRupees(excessRecTx!.amountPaise)).toBe(400);
+  });
 });

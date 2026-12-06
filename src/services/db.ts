@@ -2648,6 +2648,13 @@ export const DataRepository = {
 
     const dayTransactions: DayTransactionItem[] = [];
 
+    // Group CREDIT_SALE transactions per customer so same-day multi-item purchases
+    // and over-payments (receivedAmount > billAmount) adjust cleanly against today's udhaar.
+    const custSalesMap = new Map<
+      string,
+      { totalBilledPaise: number; cashRecvPaise: number; upiRecvPaise: number }
+    >();
+
     for (const t of txs) {
       const tDate = t.date ? t.date.split('T')[0] : '';
       if (tDate !== targetDate) continue;
@@ -2659,9 +2666,21 @@ export const DataRepository = {
       if (t.type === 'CREDIT_SALE') {
         const totalBill = t.amountPaise || 0;
         const recv = t.receivedAmountPaise || 0;
-        const unpaidUdhaar = Math.max(0, totalBill - recv);
-        creditSalesPaise += unpaidUdhaar;
 
+        const bucket = custSalesMap.get(t.customerId) || {
+          totalBilledPaise: 0,
+          cashRecvPaise: 0,
+          upiRecvPaise: 0,
+        };
+        bucket.totalBilledPaise += totalBill;
+        if (pMethod === 'UPI') {
+          bucket.upiRecvPaise += recv;
+        } else {
+          bucket.cashRecvPaise += recv;
+        }
+        custSalesMap.set(t.customerId, bucket);
+
+        const unpaidUdhaar = Math.max(0, totalBill - recv);
         if (unpaidUdhaar > 0) {
           dayTransactions.push({
             id: `${t.id}_credit`,
@@ -2677,23 +2696,36 @@ export const DataRepository = {
         }
 
         if (recv > 0) {
-          if (pMethod === 'UPI') {
-            upiSalesPaise += recv;
-          } else {
-            cashSalesPaise += recv;
+          const saleCashPart = Math.min(recv, totalBill);
+          const recoveryExcessPart = Math.max(0, recv - totalBill);
+
+          if (saleCashPart > 0) {
+            dayTransactions.push({
+              id: `${t.id}_cash`,
+              timeStr,
+              partyName: custName,
+              type: 'CASH_SALE',
+              typeLabelHi: pMethod === 'UPI' ? 'ऑनलाइन बिक्री (UPI)' : 'नकद बिक्री (गल्ला)',
+              amountPaise: saleCashPart,
+              paymentMethod: pMethod === 'UPI' ? 'UPI' : 'CASH',
+              description: t.description || 'नकद बिलिंग',
+              isDebitOrCredit: 'IN',
+            });
           }
 
-          dayTransactions.push({
-            id: `${t.id}_cash`,
-            timeStr,
-            partyName: custName,
-            type: 'CASH_SALE',
-            typeLabelHi: pMethod === 'UPI' ? 'ऑनलाइन बिक्री (UPI)' : 'नकद बिक्री (गल्ला)',
-            amountPaise: recv,
-            paymentMethod: pMethod === 'UPI' ? 'UPI' : 'CASH',
-            description: t.description || 'नकद बिलिंग',
-            isDebitOrCredit: 'IN',
-          });
+          if (recoveryExcessPart > 0) {
+            dayTransactions.push({
+              id: `${t.id}_excess_rec`,
+              timeStr,
+              partyName: custName,
+              type: 'RECOVERY',
+              typeLabelHi: pMethod === 'UPI' ? 'उधारी वसूली / अतिरिक्त जमा (UPI)' : 'उधारी वसूली / अतिरिक्त जमा (नकद)',
+              amountPaise: recoveryExcessPart,
+              paymentMethod: pMethod === 'UPI' ? 'UPI' : 'CASH',
+              description: t.description ? `${t.description} (अतिरिक्त प्राप्त)` : 'अतिरिक्त प्राप्त राशि',
+              isDebitOrCredit: 'IN',
+            });
+          }
         }
       } else if (t.type === 'PAYMENT') {
         // Skip payments recorded at the exact time of sale (already accounted for via receivedAmountPaise above)
@@ -2720,6 +2752,24 @@ export const DataRepository = {
           description: t.description || 'उधारी जमा',
           isDebitOrCredit: 'IN',
         });
+      }
+    }
+
+    // Apply customer-wise net adjustment so over-payments on any item adjust
+    // against same-day credit items first, and remaining excess goes to recoveries.
+    for (const bucket of custSalesMap.values()) {
+      const totalRecv = bucket.cashRecvPaise + bucket.upiRecvPaise;
+      if (totalRecv <= bucket.totalBilledPaise) {
+        cashSalesPaise += bucket.cashRecvPaise;
+        upiSalesPaise += bucket.upiRecvPaise;
+        creditSalesPaise += bucket.totalBilledPaise - totalRecv;
+      } else {
+        const cashForSale = Math.min(bucket.cashRecvPaise, bucket.totalBilledPaise);
+        const upiForSale = Math.min(bucket.upiRecvPaise, bucket.totalBilledPaise - cashForSale);
+        cashSalesPaise += cashForSale;
+        upiSalesPaise += upiForSale;
+        cashRecoveriesPaise += bucket.cashRecvPaise - cashForSale;
+        upiRecoveriesPaise += bucket.upiRecvPaise - upiForSale;
       }
     }
 
