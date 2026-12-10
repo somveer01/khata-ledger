@@ -2,9 +2,11 @@ import {
   calculateCustomerBalance,
   computeLedgerWithRunningBalances,
   calculateVillageSummaries,
+  calculateDashboardMetrics,
   getDueStatus,
   calculateCustomerDueDate,
 } from '../src/services/accounting';
+import { getTodayIST } from '../src/utils/date';
 import { toPaise, toRupees, formatCurrency } from '../src/utils/money';
 import { Customer, Transaction } from '../src/types';
 
@@ -465,5 +467,61 @@ describe('Khata Book Accounting Engine Tests', () => {
     expect(toRupees(result.netOutstandingPaise)).toBe(0);
     expect(result.totalCreditPaise).toBe(toPaise(850));
     expect(result.totalPaymentPaise).toBe(toPaise(850));
+  });
+
+  test('Test Dashboard: ₹190 sale with ₹190 paid at sale shows ₹0 in Today Credit and ₹190 in Today Collection', () => {
+    const today = getTodayIST();
+    const transactions: Transaction[] = [
+      // Customer 1: ₹190 sale, ₹190 paid immediately -> ₹0 credit, ₹190 collection
+      {
+        id: 'tx_190_sale',
+        businessId: 'b1',
+        customerId: 'c1',
+        type: 'CREDIT_SALE',
+        amountPaise: toPaise(190),
+        receivedAmountPaise: toPaise(190),
+        description: 'Spray',
+        date: today,
+        createdAt: `${today}T10:00:00Z`,
+      },
+      {
+        id: 'tx_190_pay',
+        businessId: 'b1',
+        customerId: 'c1',
+        type: 'PAYMENT',
+        amountPaise: toPaise(190),
+        description: 'Paid at sale',
+        referenceNumber: 'tx_190_sale',
+        date: today,
+        createdAt: `${today}T10:00:01Z`,
+      },
+      // Customer 2: ₹190 sale, ₹100 paid immediately -> ₹90 credit, ₹100 collection
+      {
+        id: 'tx_partial_sale',
+        businessId: 'b1',
+        customerId: 'c2',
+        type: 'CREDIT_SALE',
+        amountPaise: toPaise(190),
+        receivedAmountPaise: toPaise(100),
+        description: 'Seed',
+        date: today,
+        createdAt: `${today}T11:00:00Z`,
+      },
+      {
+        id: 'tx_partial_pay',
+        businessId: 'b1',
+        customerId: 'c2',
+        type: 'PAYMENT',
+        amountPaise: toPaise(100),
+        description: 'Partial paid',
+        referenceNumber: 'tx_partial_sale',
+        date: today,
+        createdAt: `${today}T11:00:01Z`,
+      },
+    ];
+
+    const metrics = calculateDashboardMetrics([], transactions, 1);
+    expect(toRupees(metrics.todayCreditSalesPaise)).toBe(90);
+    expect(toRupees(metrics.todayPaymentsReceivedPaise)).toBe(290);
   });
 });

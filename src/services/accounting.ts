@@ -182,22 +182,40 @@ export function calculateDashboardMetrics(
   let monthCreditSales = 0;
   let monthPayments = 0;
 
-  const currentYearMonth = new Date().toISOString().substring(0, 7); // YYYY-MM
+  const todayIST = getTodayIST();
+  const currentYearMonth = todayIST.substring(0, 7); // YYYY-MM
+
+  // Group today's CREDIT_SALE per customer so same-day multi-item purchases
+  // and payments at time of sale adjust cleanly for "Today's Total Credit".
+  const todayCustSalesMap = new Map<string, { billed: number; recv: number }>();
 
   for (const tx of transactions) {
     if (tx.isReversed) continue;
 
-    const txDate = tx.date || '';
-    const isTxToday = isToday(txDate);
+    const txDate = (tx.date || '').split('T')[0];
+    const isTxToday = txDate === todayIST || isToday(tx.date || '');
     const isThisMonth = txDate.startsWith(currentYearMonth);
 
     if (tx.type === 'CREDIT_SALE') {
-      if (isTxToday) todayCreditSales += tx.amountPaise;
-      if (isThisMonth) monthCreditSales += tx.amountPaise;
+      const bill = tx.amountPaise || 0;
+      const recv = tx.receivedAmountPaise || 0;
+      const netUdhaar = Math.max(0, bill - recv);
+
+      if (isTxToday) {
+        const bucket = todayCustSalesMap.get(tx.customerId) || { billed: 0, recv: 0 };
+        bucket.billed += bill;
+        bucket.recv += recv;
+        todayCustSalesMap.set(tx.customerId, bucket);
+      }
+      if (isThisMonth) monthCreditSales += netUdhaar;
     } else if (tx.type === 'PAYMENT') {
-      if (isTxToday) todayPayments += tx.amountPaise;
-      if (isThisMonth) monthPayments += tx.amountPaise;
+      if (isTxToday) todayPayments += tx.amountPaise || 0;
+      if (isThisMonth) monthPayments += tx.amountPaise || 0;
     }
+  }
+
+  for (const bucket of todayCustSalesMap.values()) {
+    todayCreditSales += Math.max(0, bucket.billed - bucket.recv);
   }
 
   return {
