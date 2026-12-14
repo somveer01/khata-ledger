@@ -1032,7 +1032,7 @@ export const DataRepository = {
           }),
           { merge: true }
         );
-        batch.commit().catch((err) => {
+        await batch.commit().catch((err) => {
           console.warn('Firestore transaction sync error (queued locally):', err);
         });
       } catch (err) {

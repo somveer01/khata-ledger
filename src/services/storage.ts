@@ -26,6 +26,14 @@ const STORAGE_KEYS = {
 // High-speed in-memory L1 cache for instant (0ms) data retrieval
 const memoryCache = new Map<string, any>();
 
+async function safeSetItem(key: string, value: string): Promise<void> {
+  try {
+    await AsyncStorage.setItem(key, value);
+  } catch (e) {
+    console.warn(`AsyncStorage quota/write warning for ${key} (kept in memory):`, e);
+  }
+}
+
 // IndexedDB Attachment Store for large files (bill photos & PDFs) that would exceed localStorage 5MB quota
 let idbPromise: Promise<IDBDatabase | null> | null = null;
 function getAttachmentDB(): Promise<IDBDatabase | null> {
@@ -167,7 +175,7 @@ export const StorageService = {
   async saveVillages(businessId: string, villages: Village[]): Promise<void> {
     const key = `${STORAGE_KEYS.VILLAGES}_${businessId}`;
     memoryCache.set(key, [...villages]);
-    await AsyncStorage.setItem(key, JSON.stringify(villages));
+    await safeSetItem(key, JSON.stringify(villages));
   },
 
   // Customers
@@ -229,7 +237,7 @@ export const StorageService = {
   async saveProducts(businessId: string, products: Product[]): Promise<void> {
     const key = `${STORAGE_KEYS.PRODUCTS}_${businessId}`;
     memoryCache.set(key, [...products]);
-    await AsyncStorage.setItem(key, JSON.stringify(products));
+    await safeSetItem(key, JSON.stringify(products));
   },
 
   // Units of Measurement (UOM)
@@ -247,7 +255,7 @@ export const StorageService = {
   async saveUOMs(businessId: string, uoms: UnitOfMeasurement[]): Promise<void> {
     const key = `${STORAGE_KEYS.UOMS}_${businessId}`;
     memoryCache.set(key, [...uoms]);
-    await AsyncStorage.setItem(key, JSON.stringify(uoms));
+    await safeSetItem(key, JSON.stringify(uoms));
   },
 
   // Unit Conversions
@@ -265,7 +273,7 @@ export const StorageService = {
   async saveUOMConversions(businessId: string, conversions: UnitConversion[]): Promise<void> {
     const key = `${STORAGE_KEYS.UOM_CONVERSIONS}_${businessId}`;
     memoryCache.set(key, [...conversions]);
-    await AsyncStorage.setItem(key, JSON.stringify(conversions));
+    await safeSetItem(key, JSON.stringify(conversions));
   },
 
   // Suppliers (Dealers / Vendors)
@@ -283,7 +291,7 @@ export const StorageService = {
   async saveSuppliers(businessId: string, suppliers: Supplier[]): Promise<void> {
     const key = `${STORAGE_KEYS.SUPPLIERS}_${businessId}`;
     memoryCache.set(key, [...suppliers]);
-    await AsyncStorage.setItem(key, JSON.stringify(suppliers));
+    await safeSetItem(key, JSON.stringify(suppliers));
   },
 
   // Purchase Invoices
@@ -354,7 +362,7 @@ export const StorageService = {
   async saveSupplierPayments(businessId: string, payments: SupplierPayment[]): Promise<void> {
     const key = `${STORAGE_KEYS.SUPPLIER_PAYMENTS}_${businessId}`;
     memoryCache.set(key, [...payments]);
-    await AsyncStorage.setItem(key, JSON.stringify(payments));
+    await safeSetItem(key, JSON.stringify(payments));
   },
 
   // Stock Adjustments
@@ -372,7 +380,7 @@ export const StorageService = {
   async saveStockAdjustments(businessId: string, adjustments: StockAdjustment[]): Promise<void> {
     const key = `${STORAGE_KEYS.STOCK_ADJUSTMENTS}_${businessId}`;
     memoryCache.set(key, [...adjustments]);
-    await AsyncStorage.setItem(key, JSON.stringify(adjustments));
+    await safeSetItem(key, JSON.stringify(adjustments));
   },
 
   // Daily Expenses (Petty cash & shop expenses)
@@ -395,7 +403,7 @@ export const StorageService = {
   async saveDailyExpenses(businessId: string, expenses: DailyExpenseItem[]): Promise<void> {
     const key = `${STORAGE_KEYS.DAILY_EXPENSES}_${businessId}`;
     memoryCache.set(key, [...expenses]);
-    await AsyncStorage.setItem(key, JSON.stringify(expenses));
+    await safeSetItem(key, JSON.stringify(expenses));
   },
 
   // Daily Cash Closings (Reconciled day-end closings)
@@ -413,7 +421,7 @@ export const StorageService = {
   async saveDailyCashClosings(businessId: string, closings: DailyCashClosing[]): Promise<void> {
     const key = `${STORAGE_KEYS.DAILY_CASH_CLOSINGS}_${businessId}`;
     memoryCache.set(key, [...closings]);
-    await AsyncStorage.setItem(key, JSON.stringify(closings));
+    await safeSetItem(key, JSON.stringify(closings));
   },
 
   // Pending Sync
