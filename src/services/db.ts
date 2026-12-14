@@ -791,6 +791,33 @@ export const DataRepository = {
   async syncLocalDataToFirestore(businessId: string): Promise<void> {
     if (!isFirebaseConfigured() || !db) return;
     try {
+      // 0. Sync Customers (unsynced or updated locally)
+      const localCusts = await StorageService.getCustomers(businessId);
+      if (localCusts.length > 0) {
+        const custSnap = await getDocs(query(collection(db, 'customers'), where('businessId', '==', businessId)));
+        const remoteCustMap = new Map<string, any>();
+        custSnap.docs.forEach((d) => remoteCustMap.set(d.id, d.data()));
+        for (const c of localCusts) {
+          const remote = remoteCustMap.get(c.id);
+          const localTime = c.updatedAt ? new Date(c.updatedAt).getTime() : 0;
+          const remoteTime = remote?.updatedAt ? new Date(remote.updatedAt).getTime() : 0;
+          if (!remote || localTime > remoteTime) {
+            try {
+              await setDoc(
+                doc(db, 'customers', c.id),
+                cleanForFirestore({
+                  ...c,
+                  serverTimestamp: serverTimestamp(),
+                }),
+                { merge: true }
+              );
+            } catch (custErr) {
+              console.warn('Sync single customer error (continuing):', c.id, custErr);
+            }
+          }
+        }
+      }
+
       // 1. Sync Transactions
       const localTxs = await StorageService.getTransactions(businessId);
       if (localTxs.length > 0) {

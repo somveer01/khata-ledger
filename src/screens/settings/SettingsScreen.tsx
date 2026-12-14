@@ -78,6 +78,7 @@ export const SettingsScreen: React.FC = () => {
   const [address, setAddress] = useState(business?.address || '');
   const [upiId, setUpiId] = useState(business?.upiId || '');
   const [saving, setSaving] = useState(false);
+  const [syncingNow, setSyncingNow] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [isInstalled, setIsInstalled] = useState(false);
 
@@ -128,6 +129,39 @@ export const SettingsScreen: React.FC = () => {
 
   const handleLanguageChange = async (newLang: SupportedLanguage) => {
     await setLanguage(newLang);
+  };
+
+  const handleSyncNow = async () => {
+    if (!business) return;
+    if (!isFirebaseActive) {
+      showAlert(
+        language === 'hi' ? 'ऑफ़लाइन मोड' : 'Offline Mode',
+        language === 'hi' ? 'क्लाउड सिंक के लिए इंटरनेट व Firebase कनेक्शन आवश्यक है।' : 'Firebase connection required for cloud sync.',
+        undefined,
+        'info'
+      );
+      return;
+    }
+    setSyncingNow(true);
+    try {
+      const { DataRepository } = await import('../../services/db');
+      await DataRepository.syncLocalDataToFirestore(business.id);
+      await DataRepository.getCustomers(business.id, true);
+      await DataRepository.getTransactions(business.id, undefined, true);
+      await refreshAllData();
+      showAlert(
+        language === 'hi' ? 'सिंक सफल!' : 'Sync Complete!',
+        language === 'hi'
+          ? 'सारा लोकल और क्लाउड डेटा सफलतापूर्वक सिंक हो गया है।'
+          : 'All local and cloud data is now synced.',
+        undefined,
+        'success'
+      );
+    } catch (err: any) {
+      showAlert(language === 'hi' ? 'त्रुटि' : 'Error', err?.message || 'Sync failed', undefined, 'danger');
+    } finally {
+      setSyncingNow(false);
+    }
   };
 
   const handleSaveScriptUrl = async () => {
@@ -818,6 +852,21 @@ export const SettingsScreen: React.FC = () => {
               </Text>
             </View>
           </View>
+          {isFirebaseActive && (
+            <Button
+              title={
+                syncingNow
+                  ? (language === 'hi' ? 'सिंक हो रहा है...' : 'Syncing...')
+                  : (language === 'hi' ? '☁️ अभी क्लाउड सिंक करें (Sync Now)' : '☁️ Sync to Cloud Now')
+              }
+              onPress={handleSyncNow}
+              loading={syncingNow}
+              variant="outline"
+              size="sm"
+              style={{ marginTop: Spacing.sm }}
+              icon={<Ionicons name="cloud-upload-outline" size={16} color={Colors.primary} />}
+            />
+          )}
         </Card>
 
         {/* Business Profile Editor */}
