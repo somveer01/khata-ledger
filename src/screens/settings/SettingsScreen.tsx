@@ -145,17 +145,24 @@ export const SettingsScreen: React.FC = () => {
     setSyncingNow(true);
     try {
       const { DataRepository } = await import('../../services/db');
-      await DataRepository.syncLocalDataToFirestore(business.id);
+      const report = await DataRepository.syncLocalDataToFirestore(business.id);
       await DataRepository.getCustomers(business.id, true);
       await DataRepository.getTransactions(business.id, undefined, true);
       await refreshAllData();
+      const details = [
+        `शॉप ID: ${report.businessId}`,
+        `Firebase Auth: ${report.authEmail || '❌ लॉगिन नहीं (Auth Null)'}`,
+        `लोकल लेन-देन: ${report.localTxCount} | Firestore: ${report.remoteTxCount}`,
+        `नए सिंक हुए: ${report.syncedTxCount} | फेल: ${report.failedTxCount}`,
+        report.lastError ? `⚠️ एरर: ${report.lastError}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
       showAlert(
-        language === 'hi' ? 'सिंक सफल!' : 'Sync Complete!',
-        language === 'hi'
-          ? 'सारा लोकल और क्लाउड डेटा सफलतापूर्वक सिंक हो गया है।'
-          : 'All local and cloud data is now synced.',
+        report.failedTxCount > 0 || report.lastError ? 'सिंक रिपोर्ट (समस्या मिली)' : 'सिंक सफल!',
+        details,
         undefined,
-        'success'
+        report.failedTxCount > 0 || report.lastError ? 'danger' : 'success'
       );
     } catch (err: any) {
       showAlert(language === 'hi' ? 'त्रुटि' : 'Error', err?.message || 'Sync failed', undefined, 'danger');

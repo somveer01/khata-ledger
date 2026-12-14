@@ -11,7 +11,7 @@ import {
   runTransaction,
   writeBatch 
 } from 'firebase/firestore';
-import { db, isFirebaseConfigured } from './firebase';
+import { db, auth, isFirebaseConfigured } from './firebase';
 import { StorageService, AttachmentService } from './storage';
 import { Business, Village, Customer, Transaction, VillageSummary, DashboardMetrics, AppUser, StoreActivityStats, Product, UnitOfMeasurement, UnitConversion, Supplier, SupplierPayment, PurchaseInvoice, StockItemSummary, StockAdjustment, DailyExpenseItem, DailyCashClosing, DayTransactionItem } from '../types';
 import { calculateCustomerBalance, calculateVillageSummaries, calculateDashboardMetrics, calculateCustomerDueDate } from './accounting';
@@ -788,8 +788,30 @@ export const DataRepository = {
   // -------------------------------------------------------------
   // TRANSACTIONS & BALANCE RECONCILIATION
   // -------------------------------------------------------------
-  async syncLocalDataToFirestore(businessId: string): Promise<void> {
-    if (!isFirebaseConfigured() || !db) return;
+  async syncLocalDataToFirestore(businessId: string): Promise<{
+    businessId: string;
+    authEmail: string | null;
+    localTxCount: number;
+    remoteTxCount: number;
+    unsyncedTxCount: number;
+    syncedTxCount: number;
+    failedTxCount: number;
+    lastError?: string;
+  }> {
+    const report = {
+      businessId,
+      authEmail: auth?.currentUser?.email || null,
+      localTxCount: 0,
+      remoteTxCount: 0,
+      unsyncedTxCount: 0,
+      syncedTxCount: 0,
+      failedTxCount: 0,
+      lastError: undefined as string | undefined,
+    };
+    if (!isFirebaseConfigured() || !db) {
+      report.lastError = 'Firebase configured नहीं है';
+      return report;
+    }
     try {
       // 0. Sync Customers (unsynced or updated locally)
       const localCusts = await StorageService.getCustomers(businessId);
@@ -811,7 +833,8 @@ export const DataRepository = {
                 }),
                 { merge: true }
               );
-            } catch (custErr) {
+            } catch (custErr: any) {
+              report.lastError = custErr?.message || String(custErr);
               console.warn('Sync single customer error (continuing):', c.id, custErr);
             }
           }
@@ -820,11 +843,14 @@ export const DataRepository = {
 
       // 1. Sync Transactions
       const localTxs = await StorageService.getTransactions(businessId);
+      report.localTxCount = localTxs.length;
       if (localTxs.length > 0) {
         const snap = await getDocs(query(collection(db, 'transactions'), where('businessId', '==', businessId)));
+        report.remoteTxCount = snap.size;
         const remoteIds = new Set(snap.docs.map((d) => d.id));
 
         const unsynced = localTxs.filter((t) => !remoteIds.has(t.id));
+        report.unsyncedTxCount = unsynced.length;
         if (unsynced.length > 0) {
           for (const tx of unsynced) {
             try {
@@ -832,11 +858,15 @@ export const DataRepository = {
                 doc(db, 'transactions', tx.id),
                 cleanForFirestore({
                   ...tx,
+                  amountPaise: Math.round(Number(tx.amountPaise) || 0),
                   serverTimestamp: serverTimestamp(),
                 }),
                 { merge: true }
               );
-            } catch (txErr) {
+              report.syncedTxCount++;
+            } catch (txErr: any) {
+              report.failedTxCount++;
+              report.lastError = txErr?.message || String(txErr);
               console.warn('Sync single tx error (continuing):', tx.id, txErr);
             }
           }
@@ -885,9 +915,11 @@ export const DataRepository = {
           { merge: true }
         ).catch((err) => console.warn('Sync empty products to business doc error:', err));
       }
-    } catch (err) {
+    } catch (err: any) {
+      report.lastError = err?.message || String(err);
       console.warn('syncLocalDataToFirestore error:', err);
     }
+    return report;
   },
 
   async getTransactions(businessId: string, customerId?: string, forceRefresh = false): Promise<Transaction[]> {
