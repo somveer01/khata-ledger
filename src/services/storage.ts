@@ -185,7 +185,11 @@ export const StorageService = {
   async saveCustomers(businessId: string, customers: Customer[]): Promise<void> {
     const key = `${STORAGE_KEYS.CUSTOMERS}_${businessId}`;
     memoryCache.set(key, [...customers]);
-    await AsyncStorage.setItem(key, JSON.stringify(customers));
+    try {
+      await AsyncStorage.setItem(key, JSON.stringify(customers));
+    } catch (e) {
+      console.warn('AsyncStorage saveCustomers warning:', e);
+    }
   },
 
   // Transactions
@@ -203,7 +207,11 @@ export const StorageService = {
   async saveTransactions(businessId: string, transactions: Transaction[]): Promise<void> {
     const key = `${STORAGE_KEYS.TRANSACTIONS}_${businessId}`;
     memoryCache.set(key, transactions);
-    await AsyncStorage.setItem(key, JSON.stringify(transactions));
+    try {
+      await AsyncStorage.setItem(key, JSON.stringify(transactions));
+    } catch (e) {
+      console.warn('AsyncStorage saveTransactions warning (kept in memory):', e);
+    }
   },
 
   // Products

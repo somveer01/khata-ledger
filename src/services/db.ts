@@ -800,14 +800,18 @@ export const DataRepository = {
         const unsynced = localTxs.filter((t) => !remoteIds.has(t.id));
         if (unsynced.length > 0) {
           for (const tx of unsynced) {
-            await setDoc(
-              doc(db, 'transactions', tx.id),
-              cleanForFirestore({
-                ...tx,
-                serverTimestamp: serverTimestamp(),
-              }),
-              { merge: true }
-            );
+            try {
+              await setDoc(
+                doc(db, 'transactions', tx.id),
+                cleanForFirestore({
+                  ...tx,
+                  serverTimestamp: serverTimestamp(),
+                }),
+                { merge: true }
+              );
+            } catch (txErr) {
+              console.warn('Sync single tx error (continuing):', tx.id, txErr);
+            }
           }
         }
       }
@@ -896,7 +900,7 @@ export const DataRepository = {
               mergedMap.set(t.id, t);
             });
             const mergedList = Array.from(mergedMap.values());
-            await StorageService.saveTransactions(businessId, mergedList);
+            await StorageService.saveTransactions(businessId, mergedList).catch(() => {});
             return customerId ? mergedList.filter((t) => t.customerId === customerId) : mergedList;
           }
         } catch (err) {
