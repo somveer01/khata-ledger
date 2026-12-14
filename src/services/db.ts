@@ -788,7 +788,10 @@ export const DataRepository = {
   // -------------------------------------------------------------
   // TRANSACTIONS & BALANCE RECONCILIATION
   // -------------------------------------------------------------
-  async syncLocalDataToFirestore(businessId: string): Promise<{
+  async syncLocalDataToFirestore(
+    businessId: string,
+    onProgress?: (info: { percent: number; label: string; completed: number; total: number; failed: number }) => void
+  ): Promise<{
     businessId: string;
     authEmail: string | null;
     localTxCount: number;
@@ -808,39 +811,54 @@ export const DataRepository = {
       failedTxCount: 0,
       lastError: undefined as string | undefined,
     };
+    const emit = (percent: number, label: string, completed = 0, total = 0) => {
+      if (onProgress) {
+        onProgress({ percent: Math.min(100, Math.max(0, Math.round(percent))), label, completed, total, failed: report.failedTxCount });
+      }
+    };
     if (!isFirebaseConfigured() || !db) {
       report.lastError = 'Firebase configured नहीं है';
       return report;
     }
     try {
+      emit(5, 'क्लाउड से कनेक्ट हो रहा है...');
+
       // 0. Sync Customers (unsynced or updated locally)
       const localCusts = await StorageService.getCustomers(businessId);
       if (localCusts.length > 0) {
+        emit(10, `ग्राहक जांचे जा रहे हैं (${localCusts.length})...`);
         const custSnap = await getDocs(query(collection(db, 'customers'), where('businessId', '==', businessId)));
         const remoteCustMap = new Map<string, any>();
         custSnap.docs.forEach((d) => remoteCustMap.set(d.id, d.data()));
-        for (const c of localCusts) {
+        const custsToPush = localCusts.filter((c) => {
           const remote = remoteCustMap.get(c.id);
           const localTime = c.updatedAt ? new Date(c.updatedAt).getTime() : 0;
           const remoteTime = remote?.updatedAt ? new Date(remote.updatedAt).getTime() : 0;
-          if (!remote || localTime > remoteTime) {
-            try {
-              await setDoc(
+          return !remote || localTime > remoteTime;
+        });
+
+        // Push in batches of 200 for speed
+        for (let i = 0; i < custsToPush.length; i += 200) {
+          const chunk = custsToPush.slice(i, i + 200);
+          try {
+            const batch = writeBatch(db);
+            chunk.forEach((c) => {
+              batch.set(
                 doc(db, 'customers', c.id),
-                cleanForFirestore({
-                  ...c,
-                  serverTimestamp: serverTimestamp(),
-                }),
+                cleanForFirestore({ ...c, serverTimestamp: serverTimestamp() }),
                 { merge: true }
               );
-            } catch (custErr: any) {
-              report.lastError = custErr?.message || String(custErr);
-              console.warn('Sync single customer error (continuing):', c.id, custErr);
-            }
+            });
+            await batch.commit();
+          } catch (custErr: any) {
+            report.lastError = custErr?.message || String(custErr);
+            console.warn('Sync customer batch error (continuing):', custErr);
           }
+          emit(10 + ((i + chunk.length) / Math.max(1, custsToPush.length)) * 20, `ग्राहक सिंक (${i + chunk.length}/${custsToPush.length})...`);
         }
       }
 
+      emit(35, 'लेन-देन जांचे जा रहे हैं...');
       // 1. Sync Transactions
       const localTxs = await StorageService.getTransactions(businessId);
       report.localTxCount = localTxs.length;
@@ -852,26 +870,50 @@ export const DataRepository = {
         const unsynced = localTxs.filter((t) => !remoteIds.has(t.id));
         report.unsyncedTxCount = unsynced.length;
         if (unsynced.length > 0) {
-          for (const tx of unsynced) {
+          for (let i = 0; i < unsynced.length; i += 200) {
+            const chunk = unsynced.slice(i, i + 200);
             try {
-              await setDoc(
-                doc(db, 'transactions', tx.id),
-                cleanForFirestore({
-                  ...tx,
-                  amountPaise: Math.round(Number(tx.amountPaise) || 0),
-                  serverTimestamp: serverTimestamp(),
-                }),
-                { merge: true }
-              );
-              report.syncedTxCount++;
-            } catch (txErr: any) {
-              report.failedTxCount++;
-              report.lastError = txErr?.message || String(txErr);
-              console.warn('Sync single tx error (continuing):', tx.id, txErr);
+              const batch = writeBatch(db);
+              chunk.forEach((tx) => {
+                batch.set(
+                  doc(db, 'transactions', tx.id),
+                  cleanForFirestore({
+                    ...tx,
+                    amountPaise: Math.round(Number(tx.amountPaise) || 0),
+                    serverTimestamp: serverTimestamp(),
+                  }),
+                  { merge: true }
+                );
+              });
+              await batch.commit();
+              report.syncedTxCount += chunk.length;
+            } catch (batchErr: any) {
+              // Fallback to per-item if a single doc in chunk is invalid
+              for (const tx of chunk) {
+                try {
+                  await setDoc(
+                    doc(db, 'transactions', tx.id),
+                    cleanForFirestore({
+                      ...tx,
+                      amountPaise: Math.round(Number(tx.amountPaise) || 0),
+                      serverTimestamp: serverTimestamp(),
+                    }),
+                    { merge: true }
+                  );
+                  report.syncedTxCount++;
+                } catch (txErr: any) {
+                  report.failedTxCount++;
+                  report.lastError = txErr?.message || batchErr?.message || String(txErr);
+                }
+              }
             }
+            const pct = 35 + ((i + chunk.length) / unsynced.length) * 50;
+            emit(pct, `लेन-देन सिंक (${i + chunk.length}/${unsynced.length})...`, report.syncedTxCount, unsynced.length);
           }
         }
       }
+
+      emit(90, 'प्रोडक्ट व रेट मास्टर सिंक...');
 
       // 2. Sync Products (Dual sync: businesses doc + products collection)
       let localProducts = await StorageService.getProducts(businessId);
@@ -919,6 +961,7 @@ export const DataRepository = {
       report.lastError = err?.message || String(err);
       console.warn('syncLocalDataToFirestore error:', err);
     }
+    emit(100, report.lastError ? 'सिंक एरर के साथ समाप्त' : 'सिंक पूर्ण (100%)');
     return report;
   },
 

@@ -79,6 +79,7 @@ export const SettingsScreen: React.FC = () => {
   const [upiId, setUpiId] = useState(business?.upiId || '');
   const [saving, setSaving] = useState(false);
   const [syncingNow, setSyncingNow] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<{ percent: number; label: string; failed: number } | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [isInstalled, setIsInstalled] = useState(false);
 
@@ -143,12 +144,17 @@ export const SettingsScreen: React.FC = () => {
       return;
     }
     setSyncingNow(true);
+    setSyncProgress({ percent: 0, label: 'सिंक शुरू हो रहा है...', failed: 0 });
     try {
       const { DataRepository } = await import('../../services/db');
-      const report = await DataRepository.syncLocalDataToFirestore(business.id);
+      const report = await DataRepository.syncLocalDataToFirestore(business.id, (p) => {
+        setSyncProgress({ percent: p.percent, label: p.label, failed: p.failed });
+      });
+      setSyncProgress({ percent: 95, label: 'ताज़ा डेटा लोड हो रहा है...', failed: report.failedTxCount });
       await DataRepository.getCustomers(business.id, true);
       await DataRepository.getTransactions(business.id, undefined, true);
       await refreshAllData();
+      setSyncProgress({ percent: 100, label: report.lastError ? 'सिंक में त्रुटि' : '100% सिंक पूर्ण!', failed: report.failedTxCount });
       const details = [
         `शॉप ID: ${report.businessId}`,
         `Firebase Auth: ${report.authEmail || '❌ लॉगिन नहीं (Auth Null)'}`,
@@ -860,19 +866,43 @@ export const SettingsScreen: React.FC = () => {
             </View>
           </View>
           {isFirebaseActive && (
-            <Button
-              title={
-                syncingNow
-                  ? (language === 'hi' ? 'सिंक हो रहा है...' : 'Syncing...')
-                  : (language === 'hi' ? '☁️ अभी क्लाउड सिंक करें (Sync Now)' : '☁️ Sync to Cloud Now')
-              }
-              onPress={handleSyncNow}
-              loading={syncingNow}
-              variant="outline"
-              size="sm"
-              style={{ marginTop: Spacing.sm }}
-              icon={<Ionicons name="cloud-upload-outline" size={16} color={Colors.primary} />}
-            />
+            <>
+              <Button
+                title={
+                  syncingNow
+                    ? `सिंक हो रहा है... ${syncProgress?.percent ?? 0}%`
+                    : (language === 'hi' ? '☁️ अभी क्लाउड सिंक करें (Sync Now)' : '☁️ Sync to Cloud Now')
+                }
+                onPress={handleSyncNow}
+                loading={syncingNow}
+                variant="outline"
+                size="sm"
+                style={{ marginTop: Spacing.sm }}
+                icon={<Ionicons name="cloud-upload-outline" size={16} color={Colors.primary} />}
+              />
+              {syncProgress && (
+                <View style={{ marginTop: 8 }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 }}>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: syncProgress.failed > 0 ? '#DC2626' : Colors.textSecondary }}>
+                      {syncProgress.label}
+                    </Text>
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: syncProgress.failed > 0 ? '#DC2626' : Colors.primary }}>
+                      {syncProgress.percent}%{syncProgress.failed > 0 ? ` (फेल: ${syncProgress.failed})` : ''}
+                    </Text>
+                  </View>
+                  <View style={{ height: 6, backgroundColor: '#E2E8F0', borderRadius: 4, overflow: 'hidden' }}>
+                    <View
+                      style={{
+                        height: '100%',
+                        width: `${syncProgress.percent}%`,
+                        backgroundColor: syncProgress.failed > 0 ? '#DC2626' : '#16A34A',
+                        borderRadius: 4,
+                      }}
+                    />
+                  </View>
+                </View>
+              )}
+            </>
           )}
         </Card>
 
