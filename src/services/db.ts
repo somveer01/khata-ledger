@@ -2616,12 +2616,12 @@ export const DataRepository = {
     dayTransactions: DayTransactionItem[];
   }> {
     const [txs, purchases, supPayments, expenses, closings, customers] = await Promise.all([
-      this.getTransactions(businessId),
+      this.getTransactions(businessId, undefined, true),
       this.getPurchases(businessId),
       this.getSupplierPayments(businessId),
       this.getDailyExpenses(businessId, targetDate),
       this.getDailyCashClosings(businessId),
-      this.getCustomers(businessId),
+      this.getCustomers(businessId, true),
     ]);
 
     const custMap = new Map<string, string>();

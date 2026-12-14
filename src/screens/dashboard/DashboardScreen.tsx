@@ -43,13 +43,10 @@ export const DashboardScreen: React.FC = () => {
 
   const loadData = useCallback(async (force = false) => {
     if (!business) return;
-    if (!force && lastLoadedRef.current.bizId === business.id && lastLoadedRef.current.version === dataVersion) {
-      return;
-    }
     const [custs, txs, villages] = await Promise.all([
-      DataRepository.getCustomers(business.id, force),
-      DataRepository.getTransactions(business.id, undefined, force),
-      DataRepository.getVillages(business.id, force),
+      DataRepository.getCustomers(business.id, true),
+      DataRepository.getTransactions(business.id, undefined, true),
+      DataRepository.getVillages(business.id, true),
     ]);
 
     const m = calculateDashboardMetrics(custs, txs, villages.length);
