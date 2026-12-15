@@ -2,6 +2,7 @@ import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
 import { getAuth, Auth } from 'firebase/auth';
 import { 
   getFirestore, 
+  initializeFirestore,
   Firestore 
 } from 'firebase/firestore';
 
@@ -26,7 +27,13 @@ let db: Firestore;
 try {
   if (getApps().length === 0) {
     app = initializeApp(firebaseConfig);
-    db = getFirestore(app);
+    try {
+      db = initializeFirestore(app, {
+        experimentalForceLongPolling: true,
+      });
+    } catch {
+      db = getFirestore(app);
+    }
   } else {
     app = getApp();
     db = getFirestore(app);
