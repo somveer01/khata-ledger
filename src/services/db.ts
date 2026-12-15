@@ -951,10 +951,36 @@ export const DataRepository = {
         ),
       ]);
     try {
-      emit(5, 'दुकान प्रोफ़ाइल और गाँव सिंक हो रहे हैं...');
+      emit(5, 'क्लाउड और लोकल डेटा जांचा जा रहा है...');
+
+      // Read all local IndexedDB collections and server snapshots in parallel (1 round-trip instead of 5!)
+      const [localVillages, localCusts, rawLocalProducts, localTxs] = await Promise.all([
+        StorageService.getVillages(businessId),
+        StorageService.getCustomers(businessId),
+        StorageService.getProducts(businessId),
+        StorageService.getTransactions(businessId),
+      ]);
+
+      const { cleaned: sanitizedLocal, hadSeed } = sanitizeProductList(rawLocalProducts);
+      let localProducts = sanitizedLocal;
+      if (hadSeed) {
+        await StorageService.saveProducts(businessId, sanitizedLocal);
+      }
+
+      const [preBizSnap, vSnap, custSnap, txSnap] = await Promise.all([
+        withTimeout(getDocFromServer(doc(db, 'businesses', businessId)), 12000, 'दुकान प्रोफ़ाइल जांच'),
+        localVillages.length > 0
+          ? withTimeout(getDocsFromServer(query(collection(db, 'villages'), where('businessId', '==', businessId))), 12000, 'गाँव लोड')
+          : Promise.resolve(null),
+        localCusts.length > 0
+          ? withTimeout(getDocsFromServer(query(collection(db, 'customers'), where('businessId', '==', businessId))), 12000, 'ग्राहक लोड')
+          : Promise.resolve(null),
+        localTxs.length > 0
+          ? withTimeout(getDocsFromServer(query(collection(db, 'transactions'), where('businessId', '==', businessId))), 12000, 'लेन-देन लोड')
+          : Promise.resolve(null),
+      ]);
 
       // 0. Ensure Business Profile exists on Firestore first
-      const preBizSnap = await withTimeout(getDocFromServer(doc(db, 'businesses', businessId)), 12000, 'दुकान प्रोफ़ाइल जांच');
       if (!preBizSnap.exists()) {
         let localBiz = (await StorageService.getBusiness(businessId)) || (await StorageService.getCurrentBusiness());
         if (!localBiz || localBiz.id !== businessId) {
@@ -987,9 +1013,7 @@ export const DataRepository = {
       }
 
       // 1. Sync Villages
-      const localVillages = await StorageService.getVillages(businessId);
-      if (localVillages.length > 0) {
-        const vSnap = await withTimeout(getDocsFromServer(query(collection(db, 'villages'), where('businessId', '==', businessId))), 12000, 'गाँव लोड');
+      if (localVillages.length > 0 && vSnap) {
         const remoteVIds = new Set(vSnap.docs.map((d) => d.id));
         const unsyncedVillages = localVillages.filter((v) => !remoteVIds.has(v.id));
         for (let i = 0; i < unsyncedVillages.length; i += 200) {
@@ -1011,10 +1035,8 @@ export const DataRepository = {
       }
 
       // 2. Sync Customers (lifecycle step 2 — never blocked by transaction failures)
-      const localCusts = await StorageService.getCustomers(businessId);
-      if (localCusts.length > 0) {
-        emit(25, `ग्राहक सिंक हो रहे हैं (${localCusts.length})...`);
-        const custSnap = await withTimeout(getDocsFromServer(query(collection(db, 'customers'), where('businessId', '==', businessId))), 12000, 'ग्राहक लोड');
+      if (localCusts.length > 0 && custSnap) {
+        emit(35, `ग्राहक सिंक हो रहे हैं (${localCusts.length})...`);
         const remoteCustMap = new Map<string, any>();
         custSnap.docs.forEach((d) => remoteCustMap.set(d.id, d.data()));
         const custsToPush = localCusts.filter((c) => {
@@ -1040,24 +1062,16 @@ export const DataRepository = {
             report.lastError = custErr?.message || String(custErr);
             console.warn('Sync customer batch error (continuing):', custErr);
           }
-          emit(25 + ((i + chunk.length) / Math.max(1, custsToPush.length)) * 20, `ग्राहक सिंक (${i + chunk.length}/${custsToPush.length})...`);
+          emit(35 + ((i + chunk.length) / Math.max(1, custsToPush.length)) * 20, `ग्राहक सिंक (${i + chunk.length}/${custsToPush.length})...`);
         }
       }
 
-      emit(50, 'प्रोडक्ट व रेट मास्टर सिंक...');
+      emit(55, 'प्रोडक्ट व रेट मास्टर सिंक...');
 
-      // 3. Sync Products (Merge local + remote so nothing is ever lost)
-      let localProducts = await StorageService.getProducts(businessId);
-      const { cleaned: sanitizedLocal, hadSeed } = sanitizeProductList(localProducts);
-      if (hadSeed) {
-        localProducts = sanitizedLocal;
-        await StorageService.saveProducts(businessId, sanitizedLocal);
-      }
-
+      // 3. Sync Products (reusing preBizSnap — no duplicate getDocFromServer call)
       try {
-        const bizSnap = await withTimeout(getDocFromServer(doc(db, 'businesses', businessId)), 12000, 'रेट मास्टर लोड');
-        const remoteCatalog = bizSnap.exists() && Array.isArray(bizSnap.data()?.productsCatalog)
-          ? sanitizeProductList(bizSnap.data()!.productsCatalog as Product[]).cleaned
+        const remoteCatalog = preBizSnap.exists() && Array.isArray(preBizSnap.data()?.productsCatalog)
+          ? sanitizeProductList(preBizSnap.data()!.productsCatalog as Product[]).cleaned
           : [];
         const { merged, hasLocalAdditionsOrUpdates } = mergeProductLists(localProducts, remoteCatalog);
 
@@ -1083,14 +1097,12 @@ export const DataRepository = {
         console.warn('Sync products error (continuing):', prodErr);
       }
 
-      emit(65, 'लेन-देन (सेल व पेमेंट) सिंक हो रहे हैं...');
+      emit(70, 'लेन-देन (सेल व पेमेंट) सिंक हो रहे हैं...');
       // 4. Sync Transactions (lifecycle step 4 — Sale, Payment, etc.)
-      const localTxs = await StorageService.getTransactions(businessId);
       report.localTxCount = localTxs.length;
-      if (localTxs.length > 0) {
-        const snap = await withTimeout(getDocsFromServer(query(collection(db, 'transactions'), where('businessId', '==', businessId))), 12000, 'लेन-देन लोड');
-        report.remoteTxCount = snap.size;
-        const remoteIds = new Set(snap.docs.map((d) => d.id));
+      if (localTxs.length > 0 && txSnap) {
+        report.remoteTxCount = txSnap.size;
+        const remoteIds = new Set(txSnap.docs.map((d) => d.id));
 
         const unsynced = localTxs.filter((t) => !remoteIds.has(t.id));
         report.unsyncedTxCount = unsynced.length;
@@ -1131,7 +1143,7 @@ export const DataRepository = {
                 }
               }
             }
-            const pct = 65 + ((i + chunk.length) / unsynced.length) * 30;
+            const pct = 70 + ((i + chunk.length) / unsynced.length) * 25;
             emit(pct, `लेन-देन सिंक (${i + chunk.length}/${unsynced.length})...`, report.syncedTxCount, unsynced.length);
           }
         }
