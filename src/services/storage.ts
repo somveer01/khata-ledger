@@ -52,9 +52,77 @@ function getDataDB(): Promise<IDBDatabase | null> {
   return dataIdbPromise;
 }
 
+let legacyMigrationPromise: Promise<void> | null = null;
+async function migrateAllLocalStorageToIndexedDBOnce(idb: IDBDatabase): Promise<void> {
+  if (legacyMigrationPromise) return legacyMigrationPromise;
+  legacyMigrationPromise = (async () => {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const keysToMigrate: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && (k.startsWith('@khata_book_') || k.startsWith('khata_'))) {
+        keysToMigrate.push(k);
+      }
+    }
+    for (const key of keysToMigrate) {
+      try {
+        const legacyRaw = window.localStorage.getItem(key);
+        if (legacyRaw === null) continue;
+        const idbVal = await new Promise<string | null>((resolve) => {
+          const tx = idb.transaction('kv_store', 'readonly');
+          const req = tx.objectStore('kv_store').get(key);
+          req.onsuccess = () => resolve(req.result?.value ?? null);
+          req.onerror = () => resolve(null);
+        });
+        let finalVal = legacyRaw;
+        if (idbVal !== null && idbVal !== legacyRaw) {
+          try {
+            const idbParsed = JSON.parse(idbVal);
+            const legacyParsed = JSON.parse(legacyRaw);
+            if (Array.isArray(idbParsed) && Array.isArray(legacyParsed)) {
+              const mergedMap = new Map<string, any>();
+              idbParsed.forEach((item: any) => {
+                if (item && item.id) mergedMap.set(item.id, item);
+              });
+              legacyParsed.forEach((item: any) => {
+                if (item && item.id) {
+                  const prev = mergedMap.get(item.id);
+                  const prevTime = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
+                  const itemTime = item?.updatedAt ? new Date(item.updatedAt).getTime() : 0;
+                  if (!prev || itemTime >= prevTime) {
+                    mergedMap.set(item.id, item);
+                  }
+                }
+              });
+              finalVal = JSON.stringify(Array.from(mergedMap.values()));
+            } else {
+              // Keep existing IndexedDB value for non-array settings if already present
+              finalVal = idbVal;
+            }
+          } catch {
+            finalVal = idbVal;
+          }
+        }
+        await new Promise<void>((resolve, reject) => {
+          const tx = idb.transaction('kv_store', 'readwrite');
+          tx.objectStore('kv_store').put({ key, value: finalVal, updatedAt: Date.now() });
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+        // Remove from localStorage only after IndexedDB write commits safely
+        window.localStorage.removeItem(key);
+      } catch {
+        // Keep in localStorage if migration fails for this key so zero data is lost
+      }
+    }
+  })();
+  return legacyMigrationPromise;
+}
+
 async function safeGetItem(key: string): Promise<string | null> {
   const idb = await getDataDB();
   if (idb) {
+    await migrateAllLocalStorageToIndexedDBOnce(idb);
     try {
       const idbVal = await new Promise<string | null>((resolve) => {
         const tx = idb.transaction('kv_store', 'readonly');
@@ -147,6 +215,23 @@ async function safeSetItem(key: string, value: string): Promise<void> {
   }
 }
 
+async function safeRemoveItem(key: string): Promise<void> {
+  const idb = await getDataDB();
+  if (idb) {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = idb.transaction('kv_store', 'readwrite');
+        tx.objectStore('kv_store').delete(key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (e) {
+      console.warn(`IndexedDB delete warning for ${key}:`, e);
+    }
+  }
+  await AsyncStorage.removeItem(key).catch(() => {});
+}
+
 // IndexedDB Attachment Store for large files (bill photos & PDFs) that would exceed localStorage 5MB quota
 let idbPromise: Promise<IDBDatabase | null> | null = null;
 function getAttachmentDB(): Promise<IDBDatabase | null> {
@@ -228,7 +313,7 @@ export const StorageService = {
     if (memoryCache.has(STORAGE_KEYS.CURRENT_BUSINESS)) {
       return memoryCache.get(STORAGE_KEYS.CURRENT_BUSINESS);
     }
-    const raw = await AsyncStorage.getItem(STORAGE_KEYS.CURRENT_BUSINESS);
+    const raw = await safeGetItem(STORAGE_KEYS.CURRENT_BUSINESS);
     const data = raw ? JSON.parse(raw) : null;
     if (data) memoryCache.set(STORAGE_KEYS.CURRENT_BUSINESS, data);
     return data;
@@ -238,8 +323,8 @@ export const StorageService = {
     const key = `${STORAGE_KEYS.CURRENT_BUSINESS}_${business.id}`;
     memoryCache.set(key, business);
     memoryCache.set(STORAGE_KEYS.CURRENT_BUSINESS, business);
-    await AsyncStorage.setItem(key, JSON.stringify(business));
-    await AsyncStorage.setItem(STORAGE_KEYS.CURRENT_BUSINESS, JSON.stringify(business));
+    await safeSetItem(key, JSON.stringify(business));
+    await safeSetItem(STORAGE_KEYS.CURRENT_BUSINESS, JSON.stringify(business));
   },
 
   async getBusiness(businessId: string): Promise<Business | null> {
@@ -262,7 +347,7 @@ export const StorageService = {
     if (memoryCache.has(STORAGE_KEYS.APP_LANGUAGE)) {
       return memoryCache.get(STORAGE_KEYS.APP_LANGUAGE);
     }
-    const raw = await AsyncStorage.getItem(STORAGE_KEYS.APP_LANGUAGE);
+    const raw = await safeGetItem(STORAGE_KEYS.APP_LANGUAGE);
     const lang = raw === 'hi' ? 'hi' : 'en';
     memoryCache.set(STORAGE_KEYS.APP_LANGUAGE, lang);
     return lang;
@@ -270,7 +355,7 @@ export const StorageService = {
 
   async setLanguage(lang: 'en' | 'hi'): Promise<void> {
     memoryCache.set(STORAGE_KEYS.APP_LANGUAGE, lang);
-    await AsyncStorage.setItem(STORAGE_KEYS.APP_LANGUAGE, lang);
+    await safeSetItem(STORAGE_KEYS.APP_LANGUAGE, lang);
   },
 
   // Villages
@@ -531,7 +616,7 @@ export const StorageService = {
 
   // Pending Sync
   async getPendingSyncCount(businessId: string): Promise<number> {
-    const raw = await AsyncStorage.getItem(`${STORAGE_KEYS.PENDING_SYNC}_${businessId}`);
+    const raw = await safeGetItem(`${STORAGE_KEYS.PENDING_SYNC}_${businessId}`);
     const list = raw ? JSON.parse(raw) : [];
     return list.length;
   },
@@ -541,7 +626,7 @@ export const StorageService = {
     if (memoryCache.has(key)) {
       return memoryCache.get(key);
     }
-    const raw = await AsyncStorage.getItem(key);
+    const raw = await safeGetItem(key);
     if (!raw) return null;
     try {
       const parsed = JSON.parse(raw);
@@ -599,19 +684,21 @@ export const StorageService = {
     memoryCache.delete(closeKey);
     memoryCache.delete(sKey);
 
-    await AsyncStorage.removeItem(vKey);
-    await AsyncStorage.removeItem(cKey);
-    await AsyncStorage.removeItem(tKey);
-    await AsyncStorage.removeItem(pKey);
-    await AsyncStorage.removeItem(uomKey);
-    await AsyncStorage.removeItem(convKey);
-    await AsyncStorage.removeItem(supKey);
-    await AsyncStorage.removeItem(purKey);
-    await AsyncStorage.removeItem(supPayKey);
-    await AsyncStorage.removeItem(adjKey);
-    await AsyncStorage.removeItem(expKey);
-    await AsyncStorage.removeItem(closeKey);
-    await AsyncStorage.removeItem(sKey);
+    await Promise.all([
+      safeRemoveItem(vKey),
+      safeRemoveItem(cKey),
+      safeRemoveItem(tKey),
+      safeRemoveItem(pKey),
+      safeRemoveItem(uomKey),
+      safeRemoveItem(convKey),
+      safeRemoveItem(supKey),
+      safeRemoveItem(purKey),
+      safeRemoveItem(supPayKey),
+      safeRemoveItem(adjKey),
+      safeRemoveItem(expKey),
+      safeRemoveItem(closeKey),
+      safeRemoveItem(sKey),
+    ]);
   },
 
   // User & Authentication
@@ -619,7 +706,7 @@ export const StorageService = {
     if (memoryCache.has(STORAGE_KEYS.CURRENT_USER)) {
       return memoryCache.get(STORAGE_KEYS.CURRENT_USER);
     }
-    const raw = await AsyncStorage.getItem(STORAGE_KEYS.CURRENT_USER);
+    const raw = await safeGetItem(STORAGE_KEYS.CURRENT_USER);
     const data = raw ? JSON.parse(raw) : null;
     if (data) memoryCache.set(STORAGE_KEYS.CURRENT_USER, data);
     return data;
@@ -628,10 +715,10 @@ export const StorageService = {
   async setCurrentUser(user: AppUser | null): Promise<void> {
     if (user) {
       memoryCache.set(STORAGE_KEYS.CURRENT_USER, user);
-      await AsyncStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(user));
+      await safeSetItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(user));
     } else {
       memoryCache.delete(STORAGE_KEYS.CURRENT_USER);
-      await AsyncStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
+      await safeRemoveItem(STORAGE_KEYS.CURRENT_USER);
     }
   },
 
@@ -639,7 +726,7 @@ export const StorageService = {
     if (memoryCache.has(STORAGE_KEYS.IS_GUEST)) {
       return memoryCache.get(STORAGE_KEYS.IS_GUEST);
     }
-    const raw = await AsyncStorage.getItem(STORAGE_KEYS.IS_GUEST);
+    const raw = await safeGetItem(STORAGE_KEYS.IS_GUEST);
     // Default to true (Guest mode) if not set
     const isGuest = raw === null ? true : raw === 'true';
     memoryCache.set(STORAGE_KEYS.IS_GUEST, isGuest);
@@ -648,11 +735,11 @@ export const StorageService = {
 
   async setIsGuest(isGuest: boolean): Promise<void> {
     memoryCache.set(STORAGE_KEYS.IS_GUEST, isGuest);
-    await AsyncStorage.setItem(STORAGE_KEYS.IS_GUEST, isGuest ? 'true' : 'false');
+    await safeSetItem(STORAGE_KEYS.IS_GUEST, isGuest ? 'true' : 'false');
   },
 
   async getLocalUsers(): Promise<{ email: string; pass: string; name?: string; uid: string }[]> {
-    const raw = await AsyncStorage.getItem(STORAGE_KEYS.LOCAL_USERS);
+    const raw = await safeGetItem(STORAGE_KEYS.LOCAL_USERS);
     return raw ? JSON.parse(raw) : [];
   },
 
@@ -664,15 +751,15 @@ export const StorageService = {
     } else {
       users.push(newUser);
     }
-    await AsyncStorage.setItem(STORAGE_KEYS.LOCAL_USERS, JSON.stringify(users));
+    await safeSetItem(STORAGE_KEYS.LOCAL_USERS, JSON.stringify(users));
   },
 
   async clearAllLocalAuthAndUsers(): Promise<void> {
     memoryCache.delete(STORAGE_KEYS.CURRENT_USER);
     memoryCache.delete(STORAGE_KEYS.IS_GUEST);
     memoryCache.delete(STORAGE_KEYS.LOCAL_USERS);
-    await AsyncStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
-    await AsyncStorage.removeItem(STORAGE_KEYS.IS_GUEST);
-    await AsyncStorage.removeItem(STORAGE_KEYS.LOCAL_USERS);
+    await safeRemoveItem(STORAGE_KEYS.CURRENT_USER);
+    await safeRemoveItem(STORAGE_KEYS.IS_GUEST);
+    await safeRemoveItem(STORAGE_KEYS.LOCAL_USERS);
   },
 };
