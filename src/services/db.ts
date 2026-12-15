@@ -457,15 +457,21 @@ export const DataRepository = {
 
   async saveBusiness(business: Business): Promise<void> {
     await StorageService.saveBusiness(business);
-    if (isFirebaseConfigured() && db) {
+    if (isFirebaseConfigured() && db && auth?.currentUser) {
       try {
-        setDoc(doc(db, 'businesses', business.id), cleanForFirestore({
-          ...business,
-          updatedAt: new Date().toISOString(),
-          serverTimestamp: serverTimestamp(),
-        })).catch((err) => {
-          console.warn('Firestore saveBusiness error:', err);
-        });
+        const writePromise = setDoc(
+          doc(db, 'businesses', business.id),
+          cleanForFirestore({
+            ...business,
+            updatedAt: new Date().toISOString(),
+            serverTimestamp: serverTimestamp(),
+          }),
+          { merge: true }
+        );
+        await Promise.race([
+          writePromise,
+          new Promise((resolve) => setTimeout(resolve, 4000)),
+        ]);
       } catch (err) {
         console.warn('Firestore saveBusiness error:', err);
       }
@@ -816,15 +822,22 @@ export const DataRepository = {
     }
 
     await StorageService.saveCustomers(customer.businessId, customers);
+    this.invalidateSyncCache(customer.businessId);
 
-    if (isFirebaseConfigured() && db) {
+    if (isFirebaseConfigured() && db && auth?.currentUser) {
       try {
-        setDoc(doc(db, 'customers', customer.id), cleanForFirestore({
-          ...updatedCustomer,
-          serverTimestamp: serverTimestamp(),
-        })).catch((err) => {
-          console.warn('Firestore saveCustomer error:', err);
-        });
+        const writePromise = setDoc(
+          doc(db, 'customers', customer.id),
+          cleanForFirestore({
+            ...updatedCustomer,
+            serverTimestamp: serverTimestamp(),
+          }),
+          { merge: true }
+        );
+        await Promise.race([
+          writePromise,
+          new Promise((resolve) => setTimeout(resolve, 4000)),
+        ]);
       } catch (err) {
         console.warn('Firestore saveCustomer error:', err);
       }
@@ -938,43 +951,9 @@ export const DataRepository = {
         }
       }
 
-      // 0. Sync Customers (unsynced or updated locally)
-      const localCusts = await StorageService.getCustomers(businessId);
-      if (localCusts.length > 0) {
-        emit(10, `ग्राहक जांचे जा रहे हैं (${localCusts.length})...`);
-        const custSnap = await getDocs(query(collection(db, 'customers'), where('businessId', '==', businessId)));
-        const remoteCustMap = new Map<string, any>();
-        custSnap.docs.forEach((d) => remoteCustMap.set(d.id, d.data()));
-        const custsToPush = localCusts.filter((c) => {
-          const remote = remoteCustMap.get(c.id);
-          const localTime = c.updatedAt ? new Date(c.updatedAt).getTime() : 0;
-          const remoteTime = remote?.updatedAt ? new Date(remote.updatedAt).getTime() : 0;
-          return !remote || localTime > remoteTime;
-        });
-
-        // Push in batches of 200 for speed
-        for (let i = 0; i < custsToPush.length; i += 200) {
-          const chunk = custsToPush.slice(i, i + 200);
-          try {
-            const batch = writeBatch(db);
-            chunk.forEach((c) => {
-              batch.set(
-                doc(db, 'customers', c.id),
-                cleanForFirestore({ ...c, serverTimestamp: serverTimestamp() }),
-                { merge: true }
-              );
-            });
-            await withTimeout(batch.commit(), 15000, 'ग्राहक बैच सिंक');
-          } catch (custErr: any) {
-            report.lastError = custErr?.message || String(custErr);
-            console.warn('Sync customer batch error (continuing):', custErr);
-          }
-          emit(10 + ((i + chunk.length) / Math.max(1, custsToPush.length)) * 20, `ग्राहक सिंक (${i + chunk.length}/${custsToPush.length})...`);
-        }
-      }
-
-      emit(35, 'लेन-देन जांचे जा रहे हैं...');
-      // 1. Sync Transactions
+      emit(15, 'लेन-देन जांचे जा रहे हैं...');
+      // 1. Sync Transactions FIRST so customer summary totals never outrun line-wise entries
+      const failedCustomerIds = new Set<string>();
       const localTxs = await StorageService.getTransactions(businessId);
       report.localTxCount = localTxs.length;
       if (localTxs.length > 0) {
@@ -1018,13 +997,50 @@ export const DataRepository = {
                   report.syncedTxCount++;
                 } catch (txErr: any) {
                   report.failedTxCount++;
+                  if (tx.customerId) failedCustomerIds.add(tx.customerId);
                   report.lastError = txErr?.message || batchErr?.message || String(txErr);
                 }
               }
             }
-            const pct = 35 + ((i + chunk.length) / unsynced.length) * 50;
+            const pct = 15 + ((i + chunk.length) / unsynced.length) * 50;
             emit(pct, `लेन-देन सिंक (${i + chunk.length}/${unsynced.length})...`, report.syncedTxCount, unsynced.length);
           }
+        }
+      }
+
+      // 2. Sync Customers AFTER transactions (skip any customer whose transaction failed to sync)
+      const localCusts = await StorageService.getCustomers(businessId);
+      if (localCusts.length > 0) {
+        emit(70, `ग्राहक जांचे जा रहे हैं (${localCusts.length})...`);
+        const custSnap = await getDocs(query(collection(db, 'customers'), where('businessId', '==', businessId)));
+        const remoteCustMap = new Map<string, any>();
+        custSnap.docs.forEach((d) => remoteCustMap.set(d.id, d.data()));
+        const custsToPush = localCusts.filter((c) => {
+          if (failedCustomerIds.has(c.id)) return false;
+          const remote = remoteCustMap.get(c.id);
+          const localTime = c.updatedAt ? new Date(c.updatedAt).getTime() : 0;
+          const remoteTime = remote?.updatedAt ? new Date(remote.updatedAt).getTime() : 0;
+          return !remote || localTime > remoteTime;
+        });
+
+        // Push in batches of 200 for speed
+        for (let i = 0; i < custsToPush.length; i += 200) {
+          const chunk = custsToPush.slice(i, i + 200);
+          try {
+            const batch = writeBatch(db);
+            chunk.forEach((c) => {
+              batch.set(
+                doc(db, 'customers', c.id),
+                cleanForFirestore({ ...c, serverTimestamp: serverTimestamp() }),
+                { merge: true }
+              );
+            });
+            await withTimeout(batch.commit(), 15000, 'ग्राहक बैच सिंक');
+          } catch (custErr: any) {
+            report.lastError = custErr?.message || String(custErr);
+            console.warn('Sync customer batch error (continuing):', custErr);
+          }
+          emit(70 + ((i + chunk.length) / Math.max(1, custsToPush.length)) * 18, `ग्राहक सिंक (${i + chunk.length}/${custsToPush.length})...`);
         }
       }
 
@@ -1040,6 +1056,24 @@ export const DataRepository = {
 
       try {
         const bizSnap = await withTimeout(getDoc(doc(db, 'businesses', businessId)), 12000, 'रेट मास्टर लोड');
+        if (!bizSnap.exists()) {
+          const localBiz = (await StorageService.getBusiness(businessId)) || (await StorageService.getCurrentBusiness());
+          if (localBiz && localBiz.id === businessId) {
+            await withTimeout(
+              setDoc(
+                doc(db, 'businesses', businessId),
+                cleanForFirestore({
+                  ...localBiz,
+                  updatedAt: new Date().toISOString(),
+                  serverTimestamp: serverTimestamp(),
+                }),
+                { merge: true }
+              ),
+              12000,
+              'दुकान प्रोफ़ाइल सिंक'
+            );
+          }
+        }
         const remoteCatalog = bizSnap.exists() && Array.isArray(bizSnap.data()?.productsCatalog)
           ? sanitizeProductList(bizSnap.data()!.productsCatalog as Product[]).cleaned
           : [];

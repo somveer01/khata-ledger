@@ -23,7 +23,7 @@ import { t } from '../../i18n';
 import { formatCurrency } from '../../utils/money';
 import { formatDisplayDate, formatUpperDate } from '../../utils/date';
 import { DataRepository } from '../../services/db';
-import { computeLedgerWithRunningBalances, calculateCustomerDueDate } from '../../services/accounting';
+import { computeLedgerWithRunningBalances, calculateCustomerDueDate, calculateCustomerBalance } from '../../services/accounting';
 import { PdfService } from '../../services/pdfService';
 import { ReminderService } from '../../services/reminderService';
 import { Customer, Transaction } from '../../types';
@@ -245,8 +245,12 @@ export const CustomerLedgerScreen: React.FC = () => {
     }
   };
 
-  const isDue = (customer.currentBalancePaise || 0) > 0;
-  const isAdvance = (customer.currentBalancePaise || 0) < 0;
+  const liveSummary = useMemo(() => {
+    return calculateCustomerBalance(customer.openingBalancePaise || 0, transactions);
+  }, [customer.openingBalancePaise, transactions]);
+
+  const isDue = liveSummary.netOutstandingPaise > 0;
+  const isAdvance = liveSummary.netOutstandingPaise < 0;
 
   return (
     <View style={styles.screen}>
@@ -353,14 +357,14 @@ export const CustomerLedgerScreen: React.FC = () => {
             <View style={styles.summaryBox}>
               <Text style={styles.summaryBoxLabel}>{t('totalUdhaarGiven', language)}</Text>
               <Text style={[styles.summaryBoxVal, { color: Colors.creditSale }]}>
-                {formatCurrency(customer.totalCreditPaise || 0)}
+                {formatCurrency(liveSummary.totalCreditPaise)}
               </Text>
             </View>
 
             <View style={styles.summaryBox}>
               <Text style={styles.summaryBoxLabel}>{t('totalJamaReceived', language)}</Text>
               <Text style={[styles.summaryBoxVal, { color: Colors.paymentReceived }]}>
-                {formatCurrency(customer.totalPaymentPaise || 0)}
+                {formatCurrency(liveSummary.totalPaymentPaise)}
               </Text>
             </View>
 
@@ -373,7 +377,7 @@ export const CustomerLedgerScreen: React.FC = () => {
                   isDue ? styles.dueText : isAdvance ? styles.advanceText : styles.zeroText,
                 ]}
               >
-                {formatCurrency(customer.currentBalancePaise)}
+                {formatCurrency(liveSummary.netOutstandingPaise)}
               </Text>
             </View>
           </View>
