@@ -2,9 +2,11 @@ import {
   collection, 
   doc, 
   getDoc, 
+  getDocFromServer,
   setDoc, 
   deleteDoc,
   getDocs, 
+  getDocsFromServer,
   query, 
   where, 
   serverTimestamp, 
@@ -954,7 +956,7 @@ export const DataRepository = {
       // -1. Sync Villages (unsynced locally)
       const localVillages = await StorageService.getVillages(businessId);
       if (localVillages.length > 0) {
-        const vSnap = await getDocs(query(collection(db, 'villages'), where('businessId', '==', businessId)));
+        const vSnap = await withTimeout(getDocsFromServer(query(collection(db, 'villages'), where('businessId', '==', businessId))), 12000, 'गाँव लोड');
         const remoteVIds = new Set(vSnap.docs.map((d) => d.id));
         const unsyncedVillages = localVillages.filter((v) => !remoteVIds.has(v.id));
         for (let i = 0; i < unsyncedVillages.length; i += 200) {
@@ -981,7 +983,7 @@ export const DataRepository = {
       const localTxs = await StorageService.getTransactions(businessId);
       report.localTxCount = localTxs.length;
       if (localTxs.length > 0) {
-        const snap = await getDocs(query(collection(db, 'transactions'), where('businessId', '==', businessId)));
+        const snap = await withTimeout(getDocsFromServer(query(collection(db, 'transactions'), where('businessId', '==', businessId))), 12000, 'लेन-देन लोड');
         report.remoteTxCount = snap.size;
         const remoteIds = new Set(snap.docs.map((d) => d.id));
 
@@ -1036,7 +1038,7 @@ export const DataRepository = {
       const localCusts = await StorageService.getCustomers(businessId);
       if (localCusts.length > 0) {
         emit(70, `ग्राहक जांचे जा रहे हैं (${localCusts.length})...`);
-        const custSnap = await getDocs(query(collection(db, 'customers'), where('businessId', '==', businessId)));
+        const custSnap = await withTimeout(getDocsFromServer(query(collection(db, 'customers'), where('businessId', '==', businessId))), 12000, 'ग्राहक लोड');
         const remoteCustMap = new Map<string, any>();
         custSnap.docs.forEach((d) => remoteCustMap.set(d.id, d.data()));
         const custsToPush = localCusts.filter((c) => {
@@ -1079,7 +1081,7 @@ export const DataRepository = {
       }
 
       try {
-        const bizSnap = await withTimeout(getDoc(doc(db, 'businesses', businessId)), 12000, 'रेट मास्टर लोड');
+        const bizSnap = await withTimeout(getDocFromServer(doc(db, 'businesses', businessId)), 12000, 'रेट मास्टर लोड');
         if (!bizSnap.exists()) {
           let localBiz = (await StorageService.getBusiness(businessId)) || (await StorageService.getCurrentBusiness());
           if (!localBiz || localBiz.id !== businessId) {
