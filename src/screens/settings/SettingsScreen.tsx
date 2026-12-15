@@ -183,23 +183,6 @@ export const SettingsScreen: React.FC = () => {
     }
   };
 
-  const handleForceAppRefresh = async () => {
-    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
-    try {
-      if ('caches' in window && typeof window.caches?.keys === 'function') {
-        const keys = await window.caches.keys();
-        await Promise.all(keys.map((k) => window.caches.delete(k)));
-      }
-      if ('serviceWorker' in navigator && typeof navigator.serviceWorker?.getRegistrations === 'function') {
-        const regs = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(regs.map((r) => r.update().catch(() => {})));
-      }
-    } catch {
-      // Ignore cache API errors and proceed to reload
-    }
-    window.location.reload();
-  };
-
   const handleSaveScriptUrl = async () => {
     if (!isSuperAdmin) return;
     setSavingScriptUrl(true);
@@ -509,13 +492,15 @@ export const SettingsScreen: React.FC = () => {
   const handleCheckUpdates = async () => {
     setCheckingUpdate(true);
     try {
-      if (Platform.OS === 'web') {
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        if ('caches' in window && typeof window.caches?.keys === 'function') {
+          const keys = await window.caches.keys();
+          await Promise.all(keys.map((k) => window.caches.delete(k)));
+        }
         await fetch(`index.html?t=${Date.now()}`, { cache: 'no-store' }).catch(() => {});
-        if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-          const reg = await navigator.serviceWorker.getRegistration();
-          if (reg) {
-            await reg.update().catch(() => {});
-          }
+        if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && typeof navigator.serviceWorker.getRegistrations === 'function') {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((reg) => reg.update().catch(() => {})));
         }
       }
     } catch {
@@ -525,10 +510,10 @@ export const SettingsScreen: React.FC = () => {
       setCheckingUpdate(false);
       if (Platform.OS === 'web') {
         confirmAction(
-          t('appUpToDate', language),
+          t('updateApp', language),
           language === 'hi'
-            ? 'क्या आप नए कैश के साथ ऐप रीलोड करना चाहते हैं?'
-            : 'Would you like to reload the app with fresh cache?',
+            ? 'नया अपडेट और ताज़ा कैश तैयार है (आपका कोई भी लोकल डेटा नहीं हटेगा)। अभी ऐप रीलोड करें?'
+            : 'Fresh cache & latest update are ready (no local data will be lost). Reload app now?',
           () => {
             window.location.reload();
           },
@@ -539,7 +524,7 @@ export const SettingsScreen: React.FC = () => {
       } else {
         showAlert(t('updateApp', language), t('appUpToDate', language), undefined, 'success');
       }
-    }, 700);
+    }, 500);
   };
 
   return (
@@ -955,16 +940,6 @@ export const SettingsScreen: React.FC = () => {
                     </Text>
                   ) : null}
                 </View>
-              )}
-              {Platform.OS === 'web' && (
-                <Button
-                  title={language === 'hi' ? '🔄 नया अपडेट लोड करें (बिना डेटा खोए)' : '🔄 Load Latest App Update'}
-                  onPress={handleForceAppRefresh}
-                  variant="outline"
-                  size="sm"
-                  style={{ marginTop: 8 }}
-                  icon={<Ionicons name="refresh-outline" size={16} color={Colors.primary} />}
-                />
               )}
             </>
           )}
