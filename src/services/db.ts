@@ -85,6 +85,35 @@ export function sanitizeProductList(raw: Product[]): { cleaned: Product[]; hadSe
   return { cleaned, hadSeed: cleaned.length !== raw.length };
 }
 
+function mergeProductLists(
+  localList: Product[],
+  remoteList: Product[]
+): { merged: Product[]; hasLocalAdditionsOrUpdates: boolean } {
+  const mergedMap = new Map<string, Product>();
+  remoteList.forEach((p) => {
+    if (p && p.id) mergedMap.set(p.id, p);
+  });
+
+  let hasLocalAdditionsOrUpdates = false;
+  localList.forEach((localP) => {
+    if (!localP || !localP.id) return;
+    const remoteP = mergedMap.get(localP.id);
+    if (!remoteP) {
+      mergedMap.set(localP.id, localP);
+      hasLocalAdditionsOrUpdates = true;
+    } else {
+      const localTime = localP.updatedAt ? new Date(localP.updatedAt).getTime() : 0;
+      const remoteTime = remoteP.updatedAt ? new Date(remoteP.updatedAt).getTime() : 0;
+      if (localTime > remoteTime) {
+        mergedMap.set(localP.id, localP);
+        hasLocalAdditionsOrUpdates = true;
+      }
+    }
+  });
+
+  return { merged: Array.from(mergedMap.values()), hasLocalAdditionsOrUpdates };
+}
+
 export const DataRepository = {
   // -------------------------------------------------------------
   // BUSINESS PROFILE & MULTI-TENANCY
@@ -1628,20 +1657,22 @@ export const DataRepository = {
     if (isFirebaseConfigured() && db) {
       // Fast path: if not forceRefresh and we already have local, return immediately and sync background
       if (!forceRefresh && localProducts.length > 0) {
-        // Sync in background from business doc
+        // Sync in background from business doc (MERGE local + remote, never delete local!)
         getDoc(doc(db, 'businesses', businessId))
           .then(async (bizDoc) => {
             if (bizDoc.exists()) {
               const bizData = bizDoc.data();
               if (bizData && Array.isArray(bizData.productsCatalog)) {
                 const { cleaned: sanitizedRemote, hadSeed } = sanitizeProductList(bizData.productsCatalog as Product[]);
-                await StorageService.saveProducts(businessId, sanitizedRemote);
-                if (hadSeed) {
-                  // Purge demo items from remote business doc too
+                const currentLocal = await StorageService.getProducts(businessId);
+                const { cleaned: sanitizedCurLocal } = sanitizeProductList(currentLocal);
+                const { merged, hasLocalAdditionsOrUpdates } = mergeProductLists(sanitizedCurLocal, sanitizedRemote);
+                await StorageService.saveProducts(businessId, merged);
+                if (hadSeed || hasLocalAdditionsOrUpdates) {
                   setDoc(
                     doc(db, 'businesses', businessId),
                     cleanForFirestore({
-                      productsCatalog: sanitizedRemote,
+                      productsCatalog: merged,
                       productsUpdatedAt: new Date().toISOString(),
                     }),
                     { merge: true }
@@ -1654,43 +1685,45 @@ export const DataRepository = {
         return [...localProducts];
       }
 
-      // Initial load or forceRefresh: check business doc first (guaranteed permitted in cloud rules)
+      // Initial load or forceRefresh: check business doc first (MERGE local + remote, never delete local!)
       try {
         const bizDoc = await getDoc(doc(db, 'businesses', businessId));
         if (bizDoc.exists()) {
           const bizData = bizDoc.data();
           if (bizData && Array.isArray(bizData.productsCatalog)) {
             const { cleaned: remoteProducts, hadSeed } = sanitizeProductList(bizData.productsCatalog as Product[]);
-            await StorageService.saveProducts(businessId, remoteProducts);
-            if (hadSeed) {
+            const { merged, hasLocalAdditionsOrUpdates } = mergeProductLists(localProducts, remoteProducts);
+            await StorageService.saveProducts(businessId, merged);
+            if (hadSeed || hasLocalAdditionsOrUpdates) {
               setDoc(
                 doc(db, 'businesses', businessId),
                 cleanForFirestore({
-                  productsCatalog: remoteProducts,
+                  productsCatalog: merged,
                   productsUpdatedAt: new Date().toISOString(),
                 }),
                 { merge: true }
               ).catch(() => {});
             }
-            return [...remoteProducts];
+            return [...merged];
           }
         }
       } catch (err) {
         console.warn('Firestore getProducts from business doc error:', err);
       }
 
-      // Fallback: check products collection
+      // Fallback: check products collection (MERGE local + remote)
       try {
         const snap = await getDocs(query(collection(db, 'products'), where('businessId', '==', businessId)));
         if (!snap.empty) {
           const rawList = snap.docs.map((d) => d.data() as Product);
-          const { cleaned: list, hadSeed } = sanitizeProductList(rawList);
-          await StorageService.saveProducts(businessId, list);
-          // Backport to business doc so it is accessible
+          const { cleaned: remoteColList, hadSeed } = sanitizeProductList(rawList);
+          const { merged } = mergeProductLists(localProducts, remoteColList);
+          await StorageService.saveProducts(businessId, merged);
+          // Backport merged list to business doc so it is accessible
           setDoc(
             doc(db, 'businesses', businessId),
             cleanForFirestore({
-              productsCatalog: list,
+              productsCatalog: merged,
               productsUpdatedAt: new Date().toISOString(),
             }),
             { merge: true }
@@ -1704,7 +1737,7 @@ export const DataRepository = {
               }
             });
           }
-          return [...list];
+          return [...merged];
         }
       } catch (err) {
         console.warn('Firestore getProducts error, using local:', err);

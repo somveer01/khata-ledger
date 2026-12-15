@@ -49,6 +49,11 @@ export const ProductListScreen: React.FC = () => {
     if (!business) return;
     const list = await DataRepository.getProducts(business.id, force);
     setProducts(list);
+    if (!force) {
+      DataRepository.getProducts(business.id, true)
+        .then((freshList) => setProducts(freshList))
+        .catch(() => {});
+    }
   }, [business]);
 
   useEffect(() => {
