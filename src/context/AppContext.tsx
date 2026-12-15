@@ -122,6 +122,12 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       }
     };
 
+    // Run an initial silent sync shortly after startup/login so missed entries sync immediately
+    const startupSyncTimer = setTimeout(runSilentSync, 3000);
+    if (typeof (startupSyncTimer as any)?.unref === 'function') {
+      (startupSyncTimer as any).unref();
+    }
+
     const interval = setInterval(runSilentSync, 5 * 60 * 1000);
     if (typeof (interval as any)?.unref === 'function') {
       (interval as any).unref();
@@ -134,16 +140,28 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     });
 
     let hasWindowListener = false;
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        runSilentSync();
+      }
+    };
     if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('online', runSilentSync);
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', handleVisibility);
+      }
       hasWindowListener = true;
     }
 
     return () => {
+      clearTimeout(startupSyncTimer);
       clearInterval(interval);
       appStateSub.remove();
       if (hasWindowListener && typeof window !== 'undefined') {
         window.removeEventListener('online', runSilentSync);
+        if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+          document.removeEventListener('visibilitychange', handleVisibility);
+        }
       }
     };
   }, [business?.id, user, isGuest]);

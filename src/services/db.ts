@@ -875,6 +875,12 @@ export const DataRepository = {
       emit(100, 'Firebase कॉन्फ़िगर नहीं है');
       return report;
     }
+    if (auth && typeof (auth as any).authStateReady === 'function') {
+      await Promise.race([
+        (auth as any).authStateReady(),
+        new Promise((resolve) => setTimeout(resolve, 3000)),
+      ]).catch(() => {});
+    }
     if (!auth?.currentUser) {
       report.lastError = 'Firebase लॉगिन सेशन सक्रिय नहीं है (Auth Null)। कृपया लॉगआउट करके दोबारा ईमेल-पासवर्ड से लॉगिन करें।';
       emit(100, 'लॉगिन सेशन सक्रिय नहीं है');
@@ -908,7 +914,7 @@ export const DataRepository = {
                 { merge: true }
               );
             });
-            await batch.commit();
+            await withTimeout(batch.commit(), 15000, 'गाँव बैच सिंक');
           } catch (vErr: any) {
             report.lastError = vErr?.message || String(vErr);
           }
@@ -941,7 +947,7 @@ export const DataRepository = {
                 { merge: true }
               );
             });
-            await batch.commit();
+            await withTimeout(batch.commit(), 15000, 'ग्राहक बैच सिंक');
           } catch (custErr: any) {
             report.lastError = custErr?.message || String(custErr);
             console.warn('Sync customer batch error (continuing):', custErr);
@@ -1229,7 +1235,18 @@ export const DataRepository = {
             }),
             { merge: true }
           );
-          await batch.commit();
+          const commitPromise = batch.commit();
+          const timedOut = await Promise.race([
+            commitPromise.then(() => false),
+            new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 4000)),
+          ]);
+          if (timedOut) {
+            // Keep background commit alive and let silent auto-sync guarantee cloud delivery
+            commitPromise.catch((err) => {
+              console.warn('Firestore background commit error (will retry via auto-sync):', err);
+            });
+            syncWarning = 'नेटवर्क धीमा है — एंट्री फ़ोन में सुरक्षित है और बैकग्राउंड में क्लाउड पर सिंक हो रही है।';
+          }
         } catch (err: any) {
           const code = err?.code || '';
           syncWarning =

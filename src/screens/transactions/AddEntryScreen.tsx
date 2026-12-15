@@ -687,7 +687,7 @@ export const AddEntryScreen: React.FC = () => {
           }
         }
 
-        await refreshAllData();
+        refreshAllData().catch(() => {});
         setLoading(false);
 
         if (result.success) {
@@ -813,7 +813,7 @@ export const AddEntryScreen: React.FC = () => {
         };
 
         const result = await DataRepository.recordTransaction(tx);
-        await refreshAllData();
+        refreshAllData().catch(() => {});
         setLoading(false);
 
         if (result.success) {
@@ -843,7 +843,7 @@ export const AddEntryScreen: React.FC = () => {
       async () => {
         setLoading(true);
         const res = await DataRepository.deleteTransaction(business.id, editingTransaction.id);
-        await refreshAllData();
+        refreshAllData().catch(() => {});
         setLoading(false);
         if (res.success) {
           showAlert(
