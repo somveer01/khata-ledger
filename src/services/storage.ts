@@ -63,6 +63,41 @@ async function safeGetItem(key: string): Promise<string | null> {
         req.onerror = () => resolve(null);
       });
       if (idbVal !== null) {
+        // Recover any newer items written to AsyncStorage while saveCustomers/saveTransactions used AsyncStorage directly
+        try {
+          const legacyRaw = await AsyncStorage.getItem(key);
+          if (legacyRaw !== null && legacyRaw !== idbVal) {
+            const idbParsed = JSON.parse(idbVal);
+            const legacyParsed = JSON.parse(legacyRaw);
+            if (Array.isArray(idbParsed) && Array.isArray(legacyParsed)) {
+              const mergedMap = new Map<string, any>();
+              idbParsed.forEach((item: any) => {
+                if (item && item.id) mergedMap.set(item.id, item);
+              });
+              legacyParsed.forEach((item: any) => {
+                if (item && item.id) {
+                  const prev = mergedMap.get(item.id);
+                  const prevTime = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : 0;
+                  const itemTime = item?.updatedAt ? new Date(item.updatedAt).getTime() : 0;
+                  if (!prev || itemTime >= prevTime) {
+                    mergedMap.set(item.id, item);
+                  }
+                }
+              });
+              const mergedStr = JSON.stringify(Array.from(mergedMap.values()));
+              await new Promise<void>((resolve, reject) => {
+                const tx = idb.transaction('kv_store', 'readwrite');
+                tx.objectStore('kv_store').put({ key, value: mergedStr, updatedAt: Date.now() });
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => reject(tx.error);
+              });
+              await AsyncStorage.removeItem(key).catch(() => {});
+              return mergedStr;
+            }
+          }
+        } catch {
+          // If parse/merge fails, fall back safely to idbVal
+        }
         return idbVal;
       }
     } catch {
@@ -271,11 +306,7 @@ export const StorageService = {
   async saveCustomers(businessId: string, customers: Customer[]): Promise<void> {
     const key = `${STORAGE_KEYS.CUSTOMERS}_${businessId}`;
     memoryCache.set(key, [...customers]);
-    try {
-      await AsyncStorage.setItem(key, JSON.stringify(customers));
-    } catch (e) {
-      console.warn('AsyncStorage saveCustomers warning:', e);
-    }
+    await safeSetItem(key, JSON.stringify(customers));
   },
 
   // Transactions
@@ -292,12 +323,8 @@ export const StorageService = {
 
   async saveTransactions(businessId: string, transactions: Transaction[]): Promise<void> {
     const key = `${STORAGE_KEYS.TRANSACTIONS}_${businessId}`;
-    memoryCache.set(key, transactions);
-    try {
-      await AsyncStorage.setItem(key, JSON.stringify(transactions));
-    } catch (e) {
-      console.warn('AsyncStorage saveTransactions warning (kept in memory):', e);
-    }
+    memoryCache.set(key, [...transactions]);
+    await safeSetItem(key, JSON.stringify(transactions));
   },
 
   // Products
