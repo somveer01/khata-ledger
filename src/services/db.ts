@@ -947,7 +947,7 @@ export const DataRepository = {
       Promise.race([
         promise,
         new Promise<T>((_, reject) =>
-          setTimeout(() => reject(new Error(`${label} टाइमआउट (${ms / 1000}s) — इंटरनेट धीमा या बंद है।`)), ms)
+          setTimeout(() => reject(new Error(`${label} टाइमआउट (${ms / 1000}s) — सर्वर से जवाब मिलने में समय लगा।`)), ms)
         ),
       ]);
     try {
@@ -1128,7 +1128,7 @@ export const DataRepository = {
               }),
               { merge: true }
             ),
-            15000,
+            45000,
             'प्रोडक्ट कैटलॉग सिंक'
           );
         } else if (merged.length > 0) {
