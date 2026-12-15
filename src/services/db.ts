@@ -90,11 +90,16 @@ async function assertEmailAuthenticated(): Promise<void> {
   if (isTestEnv) {
     return;
   }
+  if (auth && typeof (auth as any).authStateReady === 'function') {
+    await Promise.race([
+      (auth as any).authStateReady(),
+      new Promise((resolve) => setTimeout(resolve, 2000)),
+    ]).catch(() => {});
+  }
   const isGuest = await StorageService.getIsGuest();
-  const curUser = await StorageService.getCurrentUser();
-  const activeEmail = auth?.currentUser?.email || curUser?.email;
-  if (isGuest || !activeEmail || !activeEmail.trim()) {
-    throw new Error('बिना ईमेल आईडी लॉगिन के कोई भी एंट्री संभव नहीं है। कृपया ईमेल से लॉगिन करें।');
+  const firebaseEmail = auth?.currentUser?.email;
+  if (isGuest || !firebaseEmail || !firebaseEmail.trim()) {
+    throw new Error('Firebase लॉगिन सेशन सक्रिय नहीं है (Auth Null)। कृपया ईमेल-पासवर्ड से दोबारा लॉगिन करें।');
   }
 }
 
@@ -400,6 +405,8 @@ export const DataRepository = {
             if (!snap.empty) {
               const remoteBiz = snap.docs[0].data() as Business;
               await StorageService.saveBusiness(remoteBiz);
+            } else if (auth?.currentUser) {
+              await this.saveBusiness(cachedBiz);
             }
           })
           .catch((err) => console.warn('Background getBusiness error:', err));
@@ -457,7 +464,20 @@ export const DataRepository = {
 
   async saveBusiness(business: Business): Promise<void> {
     await StorageService.saveBusiness(business);
-    if (isFirebaseConfigured() && db && auth?.currentUser) {
+    if (isFirebaseConfigured() && db) {
+      if (auth && typeof (auth as any).authStateReady === 'function') {
+        await Promise.race([
+          (auth as any).authStateReady(),
+          new Promise((resolve) => setTimeout(resolve, 2000)),
+        ]).catch(() => {});
+      }
+      if (!auth?.currentUser) {
+        await StorageService.setSyncStatus(business.id, {
+          lastAttemptAt: new Date().toISOString(),
+          lastError: 'दुकान प्रोफ़ाइल सिंक नहीं हुई (Auth Null)। कृपया दोबारा लॉगिन करें।',
+        }).catch(() => {});
+        return;
+      }
       try {
         const writePromise = setDoc(
           doc(db, 'businesses', business.id),
@@ -472,7 +492,11 @@ export const DataRepository = {
           writePromise,
           new Promise((resolve) => setTimeout(resolve, 4000)),
         ]);
-      } catch (err) {
+      } catch (err: any) {
+        await StorageService.setSyncStatus(business.id, {
+          lastAttemptAt: new Date().toISOString(),
+          lastError: err?.message || 'दुकान प्रोफ़ाइल सिंक त्रुटि',
+        }).catch(() => {});
         console.warn('Firestore saveBusiness error:', err);
       }
     }
@@ -1057,22 +1081,34 @@ export const DataRepository = {
       try {
         const bizSnap = await withTimeout(getDoc(doc(db, 'businesses', businessId)), 12000, 'रेट मास्टर लोड');
         if (!bizSnap.exists()) {
-          const localBiz = (await StorageService.getBusiness(businessId)) || (await StorageService.getCurrentBusiness());
-          if (localBiz && localBiz.id === businessId) {
-            await withTimeout(
-              setDoc(
-                doc(db, 'businesses', businessId),
-                cleanForFirestore({
-                  ...localBiz,
-                  updatedAt: new Date().toISOString(),
-                  serverTimestamp: serverTimestamp(),
-                }),
-                { merge: true }
-              ),
-              12000,
-              'दुकान प्रोफ़ाइल सिंक'
-            );
+          let localBiz = (await StorageService.getBusiness(businessId)) || (await StorageService.getCurrentBusiness());
+          if (!localBiz || localBiz.id !== businessId) {
+            const email = auth?.currentUser?.email || '';
+            localBiz = {
+              id: businessId,
+              name: auth?.currentUser?.displayName || (email.split('@')[0] ? `${email.split('@')[0]} की दुकान` : 'लेजर (Ledger)'),
+              ownerName: auth?.currentUser?.displayName || email.split('@')[0] || 'दुकानदार',
+              phone: '',
+              currency: 'INR',
+              ownerEmail: email.toLowerCase(),
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            };
           }
+          await withTimeout(
+            setDoc(
+              doc(db, 'businesses', businessId),
+              cleanForFirestore({
+                ...localBiz,
+                updatedAt: new Date().toISOString(),
+                serverTimestamp: serverTimestamp(),
+              }),
+              { merge: true }
+            ),
+            12000,
+            'दुकान प्रोफ़ाइल सिंक'
+          );
+          await StorageService.saveBusiness(localBiz);
         }
         const remoteCatalog = bizSnap.exists() && Array.isArray(bizSnap.data()?.productsCatalog)
           ? sanitizeProductList(bizSnap.data()!.productsCatalog as Product[]).cleaned

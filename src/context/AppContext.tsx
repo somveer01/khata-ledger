@@ -3,7 +3,8 @@ import { AppState, AppStateStatus, Platform } from 'react-native';
 import { Business, SupportedLanguage, AppUser } from '../types';
 import { StorageService } from '../services/storage';
 import { DataRepository } from '../services/db';
-import { isFirebaseConfigured } from '../services/firebase';
+import { isFirebaseConfigured, auth } from '../services/firebase';
+import { onAuthStateChanged } from 'firebase/auth';
 import { AuthService } from '../services/auth';
 import { AuthModal } from '../components/AuthModal';
 import { isSuperAdmin as checkIsSuperAdmin, getBusinessIdFromEmail } from '../utils/tenant';
@@ -13,6 +14,7 @@ interface AppContextType {
   business: Business | null;
   language: SupportedLanguage;
   isFirebaseActive: boolean;
+  hasFirebaseAuth: boolean;
   isSyncing: boolean;
   pendingSyncCount: number;
   syncStatus: { lastSyncAt?: string; lastAttemptAt?: string; lastError?: string } | null;
@@ -56,6 +58,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [business, setBusiness] = useState<Business | null>(null);
   const [language, setLang] = useState<SupportedLanguage>('hi'); // Default to Hindi as per rural retailer requirements
   const [isFirebaseActive] = useState<boolean>(isFirebaseConfigured());
+  const [hasFirebaseAuth, setHasFirebaseAuth] = useState<boolean>(Boolean(auth?.currentUser?.email));
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
   const [syncStatus, setSyncStatus] = useState<{ lastSyncAt?: string; lastAttemptAt?: string; lastError?: string } | null>(null);
@@ -266,6 +269,14 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   };
 
   useEffect(() => {
+    if (!isFirebaseConfigured() || !auth) return;
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      setHasFirebaseAuth(Boolean(fbUser?.email));
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
     if (!business?.id) {
       setSyncStatus(null);
       return;
@@ -409,18 +420,20 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const hasVerifiedEmail = !!(user?.email && user.email.trim()) && !isGuest;
+  const canPerformWrites = hasVerifiedEmail && hasFirebaseAuth;
 
   const guardAction = (action: () => void, promptMessage?: string) => {
-    if (hasVerifiedEmail) {
+    if (canPerformWrites) {
       action();
     } else {
-      showAuthModal(
-        promptMessage ||
-          (language === 'hi'
+      const defaultMsg = !hasVerifiedEmail
+        ? (language === 'hi'
             ? 'बिना ईमेल आईडी लॉगिन के कोई भी एंट्री नहीं होगी। कृपया ईमेल से लॉगिन करें।'
-            : 'Email login is required to add or edit entries. Please login with your email.'),
-        action
-      );
+            : 'Email login is required to add or edit entries. Please login with your email.')
+        : (language === 'hi'
+            ? 'Firebase लॉगिन सेशन सक्रिय नहीं है (Auth Null)। एंट्री करने के लिए कृपया दोबारा ईमेल-पासवर्ड से लॉगिन करें।'
+            : 'Firebase login session expired. Please login again with email & password.');
+      showAuthModal(promptMessage || defaultMsg, action);
     }
   };
 
@@ -430,12 +443,13 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         business,
         language,
         isFirebaseActive,
+        hasFirebaseAuth,
         isSyncing,
         pendingSyncCount,
         syncStatus,
         user,
         isGuest,
-        isAuthenticated: hasVerifiedEmail,
+        isAuthenticated: canPerformWrites,
         login,
         register,
         resetPassword,

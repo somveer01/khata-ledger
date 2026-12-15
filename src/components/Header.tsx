@@ -48,6 +48,7 @@ export const Header: React.FC<HeaderProps> = ({
     business,
     language,
     isFirebaseActive,
+    hasFirebaseAuth,
     syncStatus,
     user,
     isAuthenticated,
@@ -58,8 +59,9 @@ export const Header: React.FC<HeaderProps> = ({
     openDrawer,
   } = useApp();
 
-  const isLive = isFirebaseActive && isOnline;
-  const hasSyncError = Boolean(syncStatus?.lastError);
+  const isLive = isFirebaseActive && hasFirebaseAuth && isOnline;
+  const isAuthBroken = Boolean(user?.email && !hasFirebaseAuth);
+  const hasSyncError = Boolean(syncStatus?.lastError) || isAuthBroken;
 
   const formatSyncDateTime = (iso?: string) => {
     if (!iso) return language === 'hi' ? 'अभी तक नहीं' : 'Never';
@@ -94,7 +96,11 @@ export const Header: React.FC<HeaderProps> = ({
   const handleSyncPillPress = () => {
     const lastTimeText = formatSyncDateTime(syncStatus?.lastSyncAt);
     const reasonText =
-      syncStatus?.lastError ||
+      (isAuthBroken
+        ? (language === 'hi'
+            ? 'Firebase लॉगिन सेशन सक्रिय नहीं है (Auth Null)। कृपया लॉगआउट करके दोबारा ईमेल-पासवर्ड से लॉगिन करें।'
+            : 'Firebase session expired (Auth Null). Please logout and login again.')
+        : syncStatus?.lastError) ||
       (!isOnline
         ? (language === 'hi' ? 'इंटरनेट बंद है (Offline)' : 'No internet connection')
         : '');
