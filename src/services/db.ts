@@ -1283,14 +1283,19 @@ export const DataRepository = {
       touchedCustomerIds.add(customer.id);
     }
 
-    // Persist locally once for the whole batch
+    // Persist locally once for the whole batch (local is primary — keep sync cache fresh for 0ms next screen)
     if (touchedCustomerIds.size > 0) {
       await StorageService.saveTransactions(businessId, transactions);
       await StorageService.saveCustomers(businessId, customers);
-      this.invalidateSyncCache(businessId);
+      markSyncFresh(`customers_${businessId}`);
+      markSyncFresh(`tx_${businessId}`);
+      for (const custId of touchedCustomerIds) {
+        markSyncFresh(`tx_${businessId}_${custId}`);
+      }
     }
 
-    // Persist to Cloud Firestore in a single atomic batch
+    // Fire-and-forget Firestore batch commit so Save completes in <0.2s without blocking UI.
+    // If background commit fails, schedule a fast 15s auto-retry (plus 5-min silent sync).
     let syncWarning: string | undefined;
     if (touchedCustomerIds.size > 0 && isFirebaseConfigured() && db) {
       if (!auth?.currentUser) {
@@ -1323,17 +1328,15 @@ export const DataRepository = {
               { merge: true }
             );
           }
-          const commitPromise = batch.commit();
-          const timedOut = await Promise.race([
-            commitPromise.then(() => false),
-            new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 4000)),
-          ]);
-          if (timedOut) {
-            commitPromise.catch((err) => {
-              console.warn('Firestore background commit error (will retry via auto-sync):', err);
-            });
-            syncWarning = 'नेटवर्क धीमा है — एंट्री फ़ोन में सुरक्षित है और बैकग्राउंड में क्लाउड पर सिंक हो रही है।';
-          }
+          batch.commit().catch((err) => {
+            console.warn('Firestore background commit error (scheduling 15s retry):', err);
+            const retryTimer = setTimeout(() => {
+              this.syncLocalDataToFirestore(businessId).catch(() => {});
+            }, 15000);
+            if (typeof (retryTimer as any)?.unref === 'function') {
+              (retryTimer as any).unref();
+            }
+          });
         } catch (err: any) {
           const code = err?.code || '';
           syncWarning =

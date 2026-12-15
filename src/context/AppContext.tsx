@@ -252,11 +252,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const refreshAllData = async () => {
     setDataVersion((v) => v + 1);
     if (business) {
-      setIsSyncing(true);
-      DataRepository.syncLocalDataToFirestore(business.id).catch(() => {});
       const count = await StorageService.getPendingSyncCount(business.id);
       setPendingSyncCount(count);
-      setIsSyncing(false);
     }
   };
 
