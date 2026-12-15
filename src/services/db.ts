@@ -951,9 +951,42 @@ export const DataRepository = {
         ),
       ]);
     try {
-      emit(5, 'क्लाउड से कनेक्ट हो रहा है...');
+      emit(5, 'दुकान प्रोफ़ाइल और गाँव सिंक हो रहे हैं...');
 
-      // -1. Sync Villages (unsynced locally)
+      // 0. Ensure Business Profile exists on Firestore first
+      const preBizSnap = await withTimeout(getDocFromServer(doc(db, 'businesses', businessId)), 12000, 'दुकान प्रोफ़ाइल जांच');
+      if (!preBizSnap.exists()) {
+        let localBiz = (await StorageService.getBusiness(businessId)) || (await StorageService.getCurrentBusiness());
+        if (!localBiz || localBiz.id !== businessId) {
+          const email = auth?.currentUser?.email || '';
+          localBiz = {
+            id: businessId,
+            name: auth?.currentUser?.displayName || (email.split('@')[0] ? `${email.split('@')[0]} की दुकान` : 'लेजर (Ledger)'),
+            ownerName: auth?.currentUser?.displayName || email.split('@')[0] || 'दुकानदार',
+            phone: '',
+            currency: 'INR',
+            ownerEmail: email.toLowerCase(),
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        await withTimeout(
+          setDoc(
+            doc(db, 'businesses', businessId),
+            cleanForFirestore({
+              ...localBiz,
+              updatedAt: new Date().toISOString(),
+              serverTimestamp: serverTimestamp(),
+            }),
+            { merge: true }
+          ),
+          12000,
+          'दुकान प्रोफ़ाइल सिंक'
+        );
+        await StorageService.saveBusiness(localBiz);
+      }
+
+      // 1. Sync Villages
       const localVillages = await StorageService.getVillages(businessId);
       if (localVillages.length > 0) {
         const vSnap = await withTimeout(getDocsFromServer(query(collection(db, 'villages'), where('businessId', '==', businessId))), 12000, 'गाँव लोड');
@@ -977,9 +1010,81 @@ export const DataRepository = {
         }
       }
 
-      emit(15, 'लेन-देन जांचे जा रहे हैं...');
-      // 1. Sync Transactions FIRST so customer summary totals never outrun line-wise entries
-      const failedCustomerIds = new Set<string>();
+      // 2. Sync Customers (lifecycle step 2 — never blocked by transaction failures)
+      const localCusts = await StorageService.getCustomers(businessId);
+      if (localCusts.length > 0) {
+        emit(25, `ग्राहक सिंक हो रहे हैं (${localCusts.length})...`);
+        const custSnap = await withTimeout(getDocsFromServer(query(collection(db, 'customers'), where('businessId', '==', businessId))), 12000, 'ग्राहक लोड');
+        const remoteCustMap = new Map<string, any>();
+        custSnap.docs.forEach((d) => remoteCustMap.set(d.id, d.data()));
+        const custsToPush = localCusts.filter((c) => {
+          const remote = remoteCustMap.get(c.id);
+          const localTime = c.updatedAt ? new Date(c.updatedAt).getTime() : 0;
+          const remoteTime = remote?.updatedAt ? new Date(remote.updatedAt).getTime() : 0;
+          return !remote || localTime > remoteTime;
+        });
+
+        for (let i = 0; i < custsToPush.length; i += 200) {
+          const chunk = custsToPush.slice(i, i + 200);
+          try {
+            const batch = writeBatch(db);
+            chunk.forEach((c) => {
+              batch.set(
+                doc(db, 'customers', c.id),
+                cleanForFirestore({ ...c, serverTimestamp: serverTimestamp() }),
+                { merge: true }
+              );
+            });
+            await withTimeout(batch.commit(), 15000, 'ग्राहक बैच सिंक');
+          } catch (custErr: any) {
+            report.lastError = custErr?.message || String(custErr);
+            console.warn('Sync customer batch error (continuing):', custErr);
+          }
+          emit(25 + ((i + chunk.length) / Math.max(1, custsToPush.length)) * 20, `ग्राहक सिंक (${i + chunk.length}/${custsToPush.length})...`);
+        }
+      }
+
+      emit(50, 'प्रोडक्ट व रेट मास्टर सिंक...');
+
+      // 3. Sync Products (Merge local + remote so nothing is ever lost)
+      let localProducts = await StorageService.getProducts(businessId);
+      const { cleaned: sanitizedLocal, hadSeed } = sanitizeProductList(localProducts);
+      if (hadSeed) {
+        localProducts = sanitizedLocal;
+        await StorageService.saveProducts(businessId, sanitizedLocal);
+      }
+
+      try {
+        const bizSnap = await withTimeout(getDocFromServer(doc(db, 'businesses', businessId)), 12000, 'रेट मास्टर लोड');
+        const remoteCatalog = bizSnap.exists() && Array.isArray(bizSnap.data()?.productsCatalog)
+          ? sanitizeProductList(bizSnap.data()!.productsCatalog as Product[]).cleaned
+          : [];
+        const { merged, hasLocalAdditionsOrUpdates } = mergeProductLists(localProducts, remoteCatalog);
+
+        if (merged.length > 0 && (hasLocalAdditionsOrUpdates || hadSeed || remoteCatalog.length === 0)) {
+          await StorageService.saveProducts(businessId, merged);
+          await withTimeout(
+            setDoc(
+              doc(db, 'businesses', businessId),
+              cleanForFirestore({
+                productsCatalog: merged,
+                productsUpdatedAt: new Date().toISOString(),
+              }),
+              { merge: true }
+            ),
+            45000,
+            'प्रोडक्ट कैटलॉग सिंक'
+          );
+        } else if (merged.length > 0) {
+          await StorageService.saveProducts(businessId, merged);
+        }
+      } catch (prodErr: any) {
+        report.lastError = prodErr?.message || String(prodErr);
+        console.warn('Sync products error (continuing):', prodErr);
+      }
+
+      emit(65, 'लेन-देन (सेल व पेमेंट) सिंक हो रहे हैं...');
+      // 4. Sync Transactions (lifecycle step 4 — Sale, Payment, etc.)
       const localTxs = await StorageService.getTransactions(businessId);
       report.localTxCount = localTxs.length;
       if (localTxs.length > 0) {
@@ -1008,7 +1113,6 @@ export const DataRepository = {
               await withTimeout(batch.commit(), 15000, 'ट्रांजैक्शन सिंक');
               report.syncedTxCount += chunk.length;
             } catch (batchErr: any) {
-              // Fallback to per-item if a single doc in chunk is invalid
               for (const tx of chunk) {
                 try {
                   await setDoc(
@@ -1023,120 +1127,14 @@ export const DataRepository = {
                   report.syncedTxCount++;
                 } catch (txErr: any) {
                   report.failedTxCount++;
-                  if (tx.customerId) failedCustomerIds.add(tx.customerId);
                   report.lastError = txErr?.message || batchErr?.message || String(txErr);
                 }
               }
             }
-            const pct = 15 + ((i + chunk.length) / unsynced.length) * 50;
+            const pct = 65 + ((i + chunk.length) / unsynced.length) * 30;
             emit(pct, `लेन-देन सिंक (${i + chunk.length}/${unsynced.length})...`, report.syncedTxCount, unsynced.length);
           }
         }
-      }
-
-      // 2. Sync Customers AFTER transactions (skip any customer whose transaction failed to sync)
-      const localCusts = await StorageService.getCustomers(businessId);
-      if (localCusts.length > 0) {
-        emit(70, `ग्राहक जांचे जा रहे हैं (${localCusts.length})...`);
-        const custSnap = await withTimeout(getDocsFromServer(query(collection(db, 'customers'), where('businessId', '==', businessId))), 12000, 'ग्राहक लोड');
-        const remoteCustMap = new Map<string, any>();
-        custSnap.docs.forEach((d) => remoteCustMap.set(d.id, d.data()));
-        const custsToPush = localCusts.filter((c) => {
-          if (failedCustomerIds.has(c.id)) return false;
-          const remote = remoteCustMap.get(c.id);
-          const localTime = c.updatedAt ? new Date(c.updatedAt).getTime() : 0;
-          const remoteTime = remote?.updatedAt ? new Date(remote.updatedAt).getTime() : 0;
-          return !remote || localTime > remoteTime;
-        });
-
-        // Push in batches of 200 for speed
-        for (let i = 0; i < custsToPush.length; i += 200) {
-          const chunk = custsToPush.slice(i, i + 200);
-          try {
-            const batch = writeBatch(db);
-            chunk.forEach((c) => {
-              batch.set(
-                doc(db, 'customers', c.id),
-                cleanForFirestore({ ...c, serverTimestamp: serverTimestamp() }),
-                { merge: true }
-              );
-            });
-            await withTimeout(batch.commit(), 15000, 'ग्राहक बैच सिंक');
-          } catch (custErr: any) {
-            report.lastError = custErr?.message || String(custErr);
-            console.warn('Sync customer batch error (continuing):', custErr);
-          }
-          emit(70 + ((i + chunk.length) / Math.max(1, custsToPush.length)) * 18, `ग्राहक सिंक (${i + chunk.length}/${custsToPush.length})...`);
-        }
-      }
-
-      emit(90, 'प्रोडक्ट व रेट मास्टर सिंक...');
-
-      // 2. Sync Products (Merge local + remote so nothing is ever lost, with timeout)
-      let localProducts = await StorageService.getProducts(businessId);
-      const { cleaned: sanitizedLocal, hadSeed } = sanitizeProductList(localProducts);
-      if (hadSeed) {
-        localProducts = sanitizedLocal;
-        await StorageService.saveProducts(businessId, sanitizedLocal);
-      }
-
-      try {
-        const bizSnap = await withTimeout(getDocFromServer(doc(db, 'businesses', businessId)), 12000, 'रेट मास्टर लोड');
-        if (!bizSnap.exists()) {
-          let localBiz = (await StorageService.getBusiness(businessId)) || (await StorageService.getCurrentBusiness());
-          if (!localBiz || localBiz.id !== businessId) {
-            const email = auth?.currentUser?.email || '';
-            localBiz = {
-              id: businessId,
-              name: auth?.currentUser?.displayName || (email.split('@')[0] ? `${email.split('@')[0]} की दुकान` : 'लेजर (Ledger)'),
-              ownerName: auth?.currentUser?.displayName || email.split('@')[0] || 'दुकानदार',
-              phone: '',
-              currency: 'INR',
-              ownerEmail: email.toLowerCase(),
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-            };
-          }
-          await withTimeout(
-            setDoc(
-              doc(db, 'businesses', businessId),
-              cleanForFirestore({
-                ...localBiz,
-                updatedAt: new Date().toISOString(),
-                serverTimestamp: serverTimestamp(),
-              }),
-              { merge: true }
-            ),
-            12000,
-            'दुकान प्रोफ़ाइल सिंक'
-          );
-          await StorageService.saveBusiness(localBiz);
-        }
-        const remoteCatalog = bizSnap.exists() && Array.isArray(bizSnap.data()?.productsCatalog)
-          ? sanitizeProductList(bizSnap.data()!.productsCatalog as Product[]).cleaned
-          : [];
-        const { merged, hasLocalAdditionsOrUpdates } = mergeProductLists(localProducts, remoteCatalog);
-
-        if (merged.length > 0 && (hasLocalAdditionsOrUpdates || hadSeed || remoteCatalog.length === 0)) {
-          await StorageService.saveProducts(businessId, merged);
-          await withTimeout(
-            setDoc(
-              doc(db, 'businesses', businessId),
-              cleanForFirestore({
-                productsCatalog: merged,
-                productsUpdatedAt: new Date().toISOString(),
-              }),
-              { merge: true }
-            ),
-            45000,
-            'प्रोडक्ट कैटलॉग सिंक'
-          );
-        } else if (merged.length > 0) {
-          await StorageService.saveProducts(businessId, merged);
-        }
-      } catch (prodErr: any) {
-        report.lastError = prodErr?.message || String(prodErr);
-        console.warn('Sync products error (continuing):', prodErr);
       }
     } catch (err: any) {
       report.lastError = err?.message || String(err);
