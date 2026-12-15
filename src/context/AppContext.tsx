@@ -15,6 +15,7 @@ interface AppContextType {
   isFirebaseActive: boolean;
   isSyncing: boolean;
   pendingSyncCount: number;
+  syncStatus: { lastSyncAt?: string; lastAttemptAt?: string; lastError?: string } | null;
 
   // Authentication & Guest Mode
   user: AppUser | null;
@@ -57,6 +58,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const [isFirebaseActive] = useState<boolean>(isFirebaseConfigured());
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
+  const [syncStatus, setSyncStatus] = useState<{ lastSyncAt?: string; lastAttemptAt?: string; lastError?: string } | null>(null);
 
   // Authentication States
   const [user, setUser] = useState<AppUser | null>(null);
@@ -112,6 +114,8 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       isSilentSyncRunningRef.current = true;
       try {
         const report = await DataRepository.syncLocalDataToFirestore(bizId);
+        const latestStatus = await StorageService.getSyncStatus(bizId);
+        setSyncStatus(latestStatus);
         if (report.syncedTxCount > 0) {
           setDataVersion((v) => v + 1);
         }
@@ -252,10 +256,22 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   const refreshAllData = async () => {
     setDataVersion((v) => v + 1);
     if (business) {
-      const count = await StorageService.getPendingSyncCount(business.id);
+      const [count, latestStatus] = await Promise.all([
+        StorageService.getPendingSyncCount(business.id),
+        StorageService.getSyncStatus(business.id),
+      ]);
       setPendingSyncCount(count);
+      setSyncStatus(latestStatus);
     }
   };
+
+  useEffect(() => {
+    if (!business?.id) {
+      setSyncStatus(null);
+      return;
+    }
+    StorageService.getSyncStatus(business.id).then(setSyncStatus).catch(() => {});
+  }, [business?.id, dataVersion]);
 
   const seedDemoData = async () => {
     if (business) {
@@ -416,6 +432,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         isFirebaseActive,
         isSyncing,
         pendingSyncCount,
+        syncStatus,
         user,
         isGuest,
         isAuthenticated: hasVerifiedEmail,

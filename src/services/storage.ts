@@ -509,6 +509,39 @@ export const StorageService = {
     return list.length;
   },
 
+  async getSyncStatus(businessId: string): Promise<{ lastSyncAt?: string; lastAttemptAt?: string; lastError?: string } | null> {
+    const key = `khata_sync_status_${businessId}`;
+    if (memoryCache.has(key)) {
+      return memoryCache.get(key);
+    }
+    const raw = await AsyncStorage.getItem(key);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      memoryCache.set(key, parsed);
+      return parsed;
+    } catch {
+      return null;
+    }
+  },
+
+  async setSyncStatus(
+    businessId: string,
+    patch: { lastSyncAt?: string; lastAttemptAt?: string; lastError?: string }
+  ): Promise<void> {
+    const key = `khata_sync_status_${businessId}`;
+    const existing = (await this.getSyncStatus(businessId)) || {};
+    const next: { lastSyncAt?: string; lastAttemptAt?: string; lastError?: string } = {
+      ...existing,
+      ...patch,
+    };
+    if (patch.lastError === undefined && 'lastError' in patch) {
+      delete next.lastError;
+    }
+    memoryCache.set(key, next);
+    await safeSetItem(key, JSON.stringify(next));
+  },
+
   // Clear data
   async clearBusinessData(businessId: string): Promise<void> {
     const vKey = `${STORAGE_KEYS.VILLAGES}_${businessId}`;

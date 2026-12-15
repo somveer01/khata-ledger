@@ -6,7 +6,7 @@ import { Colors, Spacing, Typography, BorderRadius } from '../constants/theme';
 import { useApp } from '../context/AppContext';
 import { t } from '../i18n';
 import { Ionicons } from '@expo/vector-icons';
-import { confirmAction } from '../utils/dialog';
+import { confirmAction, showAlert } from '../utils/dialog';
 import { StoreSwitcherModal } from './StoreSwitcherModal';
 import { LeftDrawer } from './LeftDrawer';
 
@@ -48,6 +48,7 @@ export const Header: React.FC<HeaderProps> = ({
     business,
     language,
     isFirebaseActive,
+    syncStatus,
     user,
     isAuthenticated,
     showAuthModal,
@@ -58,6 +59,65 @@ export const Header: React.FC<HeaderProps> = ({
   } = useApp();
 
   const isLive = isFirebaseActive && isOnline;
+  const hasSyncError = Boolean(syncStatus?.lastError);
+
+  const formatSyncDateTime = (iso?: string) => {
+    if (!iso) return language === 'hi' ? 'अभी तक नहीं' : 'Never';
+    try {
+      const d = new Date(iso);
+      return d.toLocaleString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      });
+    } catch {
+      return iso;
+    }
+  };
+
+  const formatShortTime = (iso?: string) => {
+    if (!iso) return '';
+    try {
+      return new Date(iso).toLocaleTimeString('en-IN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      });
+    } catch {
+      return '';
+    }
+  };
+
+  const handleSyncPillPress = () => {
+    const lastTimeText = formatSyncDateTime(syncStatus?.lastSyncAt);
+    const reasonText =
+      syncStatus?.lastError ||
+      (!isOnline
+        ? (language === 'hi' ? 'इंटरनेट बंद है (Offline)' : 'No internet connection')
+        : '');
+    const msg =
+      language === 'hi'
+        ? [
+            `आखिरी सफल सिंक: ${lastTimeText}`,
+            reasonText ? `⚠️ कारण: ${reasonText}` : '✅ सभी डेटा क्लाउड से सिंक है।',
+          ].join('\n\n')
+        : [
+            `Last Successful Sync: ${lastTimeText}`,
+            reasonText ? `⚠️ Reason: ${reasonText}` : '✅ All entries are synced to cloud.',
+          ].join('\n\n');
+
+    showAlert(
+      hasSyncError || !isOnline
+        ? (language === 'hi' ? 'सिंक स्थिति (समस्या)' : 'Sync Status (Issue)')
+        : (language === 'hi' ? 'सिंक स्थिति' : 'Sync Status'),
+      msg,
+      undefined,
+      hasSyncError || !isOnline ? 'warning' : 'success'
+    );
+  };
 
   const handleUserPress = () => {
     const isSomveer = isSuperAdmin;
@@ -142,14 +202,25 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Sync / Offline Status Bar */}
       <View style={styles.syncBar}>
-        <View style={[styles.syncIndicator, isLive ? styles.syncPillLive : styles.syncPillOffline]}>
-          <View style={[styles.dot, isLive ? styles.dotGreen : styles.dotAmber]} />
+        <TouchableOpacity
+          activeOpacity={0.75}
+          onPress={handleSyncPillPress}
+          style={[
+            styles.syncIndicator,
+            hasSyncError ? styles.syncPillError : isLive ? styles.syncPillLive : styles.syncPillOffline,
+          ]}
+        >
+          <View style={[styles.dot, hasSyncError ? styles.dotRed : isLive ? styles.dotGreen : styles.dotAmber]} />
           <Text numberOfLines={1} style={styles.syncText}>
-            {isLive
-              ? (language === 'hi' ? 'लाइव सिंक' : 'Live')
+            {hasSyncError
+              ? (language === 'hi' ? '⚠️ सिंक रुका (देखें)' : '⚠️ Sync Issue')
+              : isLive
+              ? (syncStatus?.lastSyncAt
+                  ? `${language === 'hi' ? 'सिंक' : 'Live'} • ${formatShortTime(syncStatus.lastSyncAt)}`
+                  : (language === 'hi' ? 'लाइव सिंक' : 'Live'))
               : (language === 'hi' ? 'ऑफ़लाइन' : 'Offline')}
           </Text>
-        </View>
+        </TouchableOpacity>
 
         <View style={styles.syncRightRow}>
           {isSuperAdmin && availableBusinesses.length > 0 && (
@@ -288,6 +359,11 @@ const styles = StyleSheet.create({
   syncPillOffline: {
     backgroundColor: 'rgba(251, 191, 36, 0.18)',
   },
+  syncPillError: {
+    backgroundColor: 'rgba(239, 68, 68, 0.28)',
+    borderWidth: 1,
+    borderColor: 'rgba(254, 202, 202, 0.5)',
+  },
   dot: {
     width: 8,
     height: 8,
@@ -298,6 +374,9 @@ const styles = StyleSheet.create({
   },
   dotAmber: {
     backgroundColor: '#FBBF24',
+  },
+  dotRed: {
+    backgroundColor: '#F87171',
   },
   syncText: {
     fontSize: 11,

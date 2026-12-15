@@ -1104,6 +1104,19 @@ export const DataRepository = {
       report.lastError = err?.message || String(err);
       console.warn('syncLocalDataToFirestore error:', err);
     }
+    const nowIso = new Date().toISOString();
+    if (report.lastError || report.failedTxCount > 0) {
+      await StorageService.setSyncStatus(businessId, {
+        lastAttemptAt: nowIso,
+        lastError: report.lastError || `${report.failedTxCount} एंट्री सिंक नहीं हो सकीं`,
+      }).catch(() => {});
+    } else {
+      await StorageService.setSyncStatus(businessId, {
+        lastSyncAt: nowIso,
+        lastAttemptAt: nowIso,
+        lastError: undefined,
+      }).catch(() => {});
+    }
     emit(100, report.lastError ? 'सिंक एरर के साथ समाप्त' : 'सिंक पूर्ण (100%)');
     return report;
   },
@@ -1300,6 +1313,10 @@ export const DataRepository = {
     if (touchedCustomerIds.size > 0 && isFirebaseConfigured() && db) {
       if (!auth?.currentUser) {
         syncWarning = 'Firebase लॉगिन सेशन सक्रिय नहीं है। एंट्री फ़ोन में सुरक्षित है, क्लाउड सिंक के लिए कृपया दोबारा लॉगिन करें।';
+        StorageService.setSyncStatus(businessId, {
+          lastAttemptAt: new Date().toISOString(),
+          lastError: 'Firebase लॉगिन सेशन सक्रिय नहीं है (Auth Null)। कृपया लॉगआउट करके दोबारा लॉगिन करें।',
+        }).catch(() => {});
       } else {
         try {
           const batch = writeBatch(db);
@@ -1328,21 +1345,46 @@ export const DataRepository = {
               { merge: true }
             );
           }
-          batch.commit().catch((err) => {
-            console.warn('Firestore background commit error (scheduling 15s retry):', err);
-            const retryTimer = setTimeout(() => {
-              this.syncLocalDataToFirestore(businessId).catch(() => {});
-            }, 15000);
-            if (typeof (retryTimer as any)?.unref === 'function') {
-              (retryTimer as any).unref();
-            }
-          });
+          batch
+            .commit()
+            .then(() => {
+              const nowIso = new Date().toISOString();
+              StorageService.setSyncStatus(businessId, {
+                lastSyncAt: nowIso,
+                lastAttemptAt: nowIso,
+                lastError: undefined,
+              }).catch(() => {});
+            })
+            .catch((err) => {
+              const code = err?.code || '';
+              const reason =
+                code === 'permission-denied'
+                  ? 'क्लाउड अनुमति नहीं मिली (कृपया दोबारा लॉगिन करें)'
+                  : code === 'unavailable'
+                  ? 'इंटरनेट बंद या नेटवर्क बहुत धीमा है'
+                  : err?.message || 'नेटवर्क या सर्वर त्रुटि';
+              StorageService.setSyncStatus(businessId, {
+                lastAttemptAt: new Date().toISOString(),
+                lastError: reason,
+              }).catch(() => {});
+              console.warn('Firestore background commit error (scheduling 15s retry):', err);
+              const retryTimer = setTimeout(() => {
+                this.syncLocalDataToFirestore(businessId).catch(() => {});
+              }, 15000);
+              if (typeof (retryTimer as any)?.unref === 'function') {
+                (retryTimer as any).unref();
+              }
+            });
         } catch (err: any) {
           const code = err?.code || '';
           syncWarning =
             code === 'permission-denied'
               ? 'क्लाउड अनुमति नहीं मिली (कृपया दोबारा लॉगिन करें)। एंट्री फ़ोन में सुरक्षित है।'
               : `क्लाउड सिंक त्रुटि (${err?.message || 'Offline'}) — एंट्री फ़ोन में सुरक्षित है, इंटरनेट आने पर अपने आप सिंक होगी।`;
+          StorageService.setSyncStatus(businessId, {
+            lastAttemptAt: new Date().toISOString(),
+            lastError: syncWarning,
+          }).catch(() => {});
           console.warn('Firestore transaction sync error (queued locally):', err);
         }
       }

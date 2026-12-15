@@ -48,6 +48,7 @@ export const SettingsScreen: React.FC = () => {
     setLanguage,
     updateBusiness,
     isFirebaseActive,
+    syncStatus,
     seedDemoData,
     clearData,
     user,
@@ -905,6 +906,37 @@ export const SettingsScreen: React.FC = () => {
                       }}
                     />
                   </View>
+                </View>
+              )}
+              {(syncStatus?.lastSyncAt || syncStatus?.lastError) && (
+                <View
+                  style={{
+                    marginTop: 10,
+                    padding: 10,
+                    borderRadius: 8,
+                    backgroundColor: syncStatus?.lastError ? '#FEF2F2' : '#F0FDF4',
+                    borderWidth: 1,
+                    borderColor: syncStatus?.lastError ? '#FECACA' : '#BBF7D0',
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: syncStatus?.lastError ? '#991B1B' : '#166534' }}>
+                    {language === 'hi' ? 'आखिरी सफल सिंक:' : 'Last Successful Sync:'}{' '}
+                    {syncStatus?.lastSyncAt
+                      ? new Date(syncStatus.lastSyncAt).toLocaleString('en-IN', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          hour12: true,
+                        })
+                      : (language === 'hi' ? 'अभी तक नहीं' : 'Never')}
+                  </Text>
+                  {syncStatus?.lastError ? (
+                    <Text style={{ fontSize: 11, color: '#DC2626', marginTop: 4, fontWeight: '600' }}>
+                      ⚠️ {language === 'hi' ? 'सिंक न होने का कारण:' : 'Reason:'} {syncStatus.lastError}
+                    </Text>
+                  ) : null}
                 </View>
               )}
             </>
