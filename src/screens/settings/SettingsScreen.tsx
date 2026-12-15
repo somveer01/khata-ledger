@@ -183,6 +183,23 @@ export const SettingsScreen: React.FC = () => {
     }
   };
 
+  const handleForceAppRefresh = async () => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+    try {
+      if ('caches' in window && typeof window.caches?.keys === 'function') {
+        const keys = await window.caches.keys();
+        await Promise.all(keys.map((k) => window.caches.delete(k)));
+      }
+      if ('serviceWorker' in navigator && typeof navigator.serviceWorker?.getRegistrations === 'function') {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.update().catch(() => {})));
+      }
+    } catch {
+      // Ignore cache API errors and proceed to reload
+    }
+    window.location.reload();
+  };
+
   const handleSaveScriptUrl = async () => {
     if (!isSuperAdmin) return;
     setSavingScriptUrl(true);
@@ -938,6 +955,16 @@ export const SettingsScreen: React.FC = () => {
                     </Text>
                   ) : null}
                 </View>
+              )}
+              {Platform.OS === 'web' && (
+                <Button
+                  title={language === 'hi' ? '🔄 नया अपडेट लोड करें (बिना डेटा खोए)' : '🔄 Load Latest App Update'}
+                  onPress={handleForceAppRefresh}
+                  variant="outline"
+                  size="sm"
+                  style={{ marginTop: 8 }}
+                  icon={<Ionicons name="refresh-outline" size={16} color={Colors.primary} />}
+                />
               )}
             </>
           )}
