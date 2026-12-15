@@ -26,7 +26,85 @@ const STORAGE_KEYS = {
 // High-speed in-memory L1 cache for instant (0ms) data retrieval
 const memoryCache = new Map<string, any>();
 
+// IndexedDB Key-Value Store on Web to bypass localStorage 5MB quota limit completely
+let dataIdbPromise: Promise<IDBDatabase | null> | null = null;
+function getDataDB(): Promise<IDBDatabase | null> {
+  if (typeof window === 'undefined' || !(window as any).indexedDB) {
+    return Promise.resolve(null);
+  }
+  if (!dataIdbPromise) {
+    dataIdbPromise = new Promise((resolve) => {
+      try {
+        const req = (window as any).indexedDB.open('KhataBookData', 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('kv_store')) {
+            db.createObjectStore('kv_store', { keyPath: 'key' });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+  return dataIdbPromise;
+}
+
+async function safeGetItem(key: string): Promise<string | null> {
+  const idb = await getDataDB();
+  if (idb) {
+    try {
+      const idbVal = await new Promise<string | null>((resolve) => {
+        const tx = idb.transaction('kv_store', 'readonly');
+        const req = tx.objectStore('kv_store').get(key);
+        req.onsuccess = () => resolve(req.result?.value ?? null);
+        req.onerror = () => resolve(null);
+      });
+      if (idbVal !== null) {
+        return idbVal;
+      }
+    } catch {
+      // fallback to AsyncStorage
+    }
+  }
+
+  const raw = await AsyncStorage.getItem(key);
+  // Seamless migration from localStorage -> IndexedDB on Web so zero existing data is lost
+  if (raw !== null && idb) {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = idb.transaction('kv_store', 'readwrite');
+        tx.objectStore('kv_store').put({ key, value: raw, updatedAt: Date.now() });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      await AsyncStorage.removeItem(key).catch(() => {});
+    } catch {
+      // Keep in AsyncStorage if migration fails
+    }
+  }
+  return raw;
+}
+
 async function safeSetItem(key: string, value: string): Promise<void> {
+  const idb = await getDataDB();
+  if (idb) {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = idb.transaction('kv_store', 'readwrite');
+        tx.objectStore('kv_store').put({ key, value, updatedAt: Date.now() });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      // Free up localStorage quota once safely written to IndexedDB
+      AsyncStorage.removeItem(key).catch(() => {});
+      return;
+    } catch (e) {
+      console.warn(`IndexedDB write warning for ${key}:`, e);
+    }
+  }
   try {
     await AsyncStorage.setItem(key, value);
   } catch (e) {
@@ -134,7 +212,7 @@ export const StorageService = {
     if (memoryCache.has(key)) {
       return memoryCache.get(key);
     }
-    const raw = await AsyncStorage.getItem(key);
+    const raw = await safeGetItem(key);
     const data = raw ? JSON.parse(raw) : null;
     if (data) memoryCache.set(key, data);
     return data;
@@ -166,7 +244,7 @@ export const StorageService = {
     if (memoryCache.has(key)) {
       return [...memoryCache.get(key)];
     }
-    const raw = await AsyncStorage.getItem(key);
+    const raw = await safeGetItem(key);
     const list = raw ? JSON.parse(raw) : [];
     memoryCache.set(key, list);
     return [...list];
@@ -184,7 +262,7 @@ export const StorageService = {
     if (memoryCache.has(key)) {
       return [...memoryCache.get(key)];
     }
-    const raw = await AsyncStorage.getItem(key);
+    const raw = await safeGetItem(key);
     const list = raw ? JSON.parse(raw) : [];
     memoryCache.set(key, list);
     return [...list];
@@ -206,7 +284,7 @@ export const StorageService = {
     if (memoryCache.has(key)) {
       return [...memoryCache.get(key)];
     }
-    const raw = await AsyncStorage.getItem(key);
+    const raw = await safeGetItem(key);
     const list = raw ? JSON.parse(raw) : [];
     memoryCache.set(key, list);
     return [...list];
@@ -228,7 +306,7 @@ export const StorageService = {
     if (memoryCache.has(key)) {
       return [...memoryCache.get(key)];
     }
-    const raw = await AsyncStorage.getItem(key);
+    const raw = await safeGetItem(key);
     const list = raw ? JSON.parse(raw) : [];
     memoryCache.set(key, list);
     return [...list];
@@ -246,7 +324,7 @@ export const StorageService = {
     if (memoryCache.has(key)) {
       return [...memoryCache.get(key)];
     }
-    const raw = await AsyncStorage.getItem(key);
+    const raw = await safeGetItem(key);
     const list = raw ? JSON.parse(raw) : [];
     memoryCache.set(key, list);
     return [...list];
@@ -264,7 +342,7 @@ export const StorageService = {
     if (memoryCache.has(key)) {
       return [...memoryCache.get(key)];
     }
-    const raw = await AsyncStorage.getItem(key);
+    const raw = await safeGetItem(key);
     const list = raw ? JSON.parse(raw) : [];
     memoryCache.set(key, list);
     return [...list];
@@ -282,7 +360,7 @@ export const StorageService = {
     if (memoryCache.has(key)) {
       return [...memoryCache.get(key)];
     }
-    const raw = await AsyncStorage.getItem(key);
+    const raw = await safeGetItem(key);
     const list = raw ? JSON.parse(raw) : [];
     memoryCache.set(key, list);
     return [...list];
@@ -301,7 +379,7 @@ export const StorageService = {
     if (memoryCache.has(key)) {
       list = memoryCache.get(key);
     } else {
-      const raw = await AsyncStorage.getItem(key);
+      const raw = await safeGetItem(key);
       list = raw ? JSON.parse(raw) : [];
       memoryCache.set(key, list);
     }
@@ -331,7 +409,7 @@ export const StorageService = {
     }
 
     try {
-      await AsyncStorage.setItem(key, JSON.stringify(purchases));
+      await safeSetItem(key, JSON.stringify(purchases));
     } catch (quotaErr) {
       console.warn('AsyncStorage quota hit on savePurchases. Storing lightweight purchases with IndexedDB attachments:', quotaErr);
       try {
@@ -340,7 +418,7 @@ export const StorageService = {
           ...p,
           billPhotoUri: undefined,
         }));
-        await AsyncStorage.setItem(key, JSON.stringify(strippedPurchases));
+        await safeSetItem(key, JSON.stringify(strippedPurchases));
       } catch (fatalErr) {
         console.error('Fatal AsyncStorage savePurchases error:', fatalErr);
       }
@@ -353,7 +431,7 @@ export const StorageService = {
     if (memoryCache.has(key)) {
       return [...memoryCache.get(key)];
     }
-    const raw = await AsyncStorage.getItem(key);
+    const raw = await safeGetItem(key);
     const list = raw ? JSON.parse(raw) : [];
     memoryCache.set(key, list);
     return [...list];
@@ -371,7 +449,7 @@ export const StorageService = {
     if (memoryCache.has(key)) {
       return [...memoryCache.get(key)];
     }
-    const raw = await AsyncStorage.getItem(key);
+    const raw = await safeGetItem(key);
     const list = raw ? JSON.parse(raw) : [];
     memoryCache.set(key, list);
     return [...list];
@@ -390,7 +468,7 @@ export const StorageService = {
     if (memoryCache.has(key)) {
       list = memoryCache.get(key);
     } else {
-      const raw = await AsyncStorage.getItem(key);
+      const raw = await safeGetItem(key);
       list = raw ? JSON.parse(raw) : [];
       memoryCache.set(key, list);
     }
@@ -412,7 +490,7 @@ export const StorageService = {
     if (memoryCache.has(key)) {
       return [...memoryCache.get(key)];
     }
-    const raw = await AsyncStorage.getItem(key);
+    const raw = await safeGetItem(key);
     const list = raw ? JSON.parse(raw) : [];
     memoryCache.set(key, list);
     return [...list];

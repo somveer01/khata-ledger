@@ -48,16 +48,28 @@ export const CustomerLedgerScreen: React.FC = () => {
 
   const loadLedger = useCallback(async (force = false) => {
     if (!business || !customerParam) return;
+    const apply = (txs: Transaction[], allCusts: Customer[]) => {
+      setTransactions(txs);
+      const updatedCust = allCusts.find((c) => c.id === customerParam.id);
+      if (updatedCust) {
+        const activeDueDate = updatedCust.dueDate || calculateCustomerDueDate(txs, updatedCust.currentBalancePaise || 0);
+        setCustomer({ ...updatedCust, dueDate: activeDueDate });
+      }
+    };
+
     const [txs, allCusts] = await Promise.all([
       DataRepository.getTransactions(business.id, customerParam.id, force),
       DataRepository.getCustomers(business.id, force),
     ]);
-    setTransactions(txs);
+    apply(txs, allCusts);
 
-    const updatedCust = allCusts.find((c) => c.id === customerParam.id);
-    if (updatedCust) {
-      const activeDueDate = updatedCust.dueDate || calculateCustomerDueDate(txs, updatedCust.currentBalancePaise || 0);
-      setCustomer({ ...updatedCust, dueDate: activeDueDate });
+    if (!force) {
+      Promise.all([
+        DataRepository.getTransactions(business.id, customerParam.id, true),
+        DataRepository.getCustomers(business.id, true),
+      ])
+        .then(([freshTxs, freshCusts]) => apply(freshTxs, freshCusts))
+        .catch(() => {});
     }
   }, [business, customerParam]);
 

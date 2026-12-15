@@ -124,6 +124,12 @@ export const ReceivePaymentScreen: React.FC = () => {
       setLoading(false);
 
       if (result.success) {
+        if (result.syncWarning) {
+          Alert.alert(
+            language === 'hi' ? '⚠️ क्लाउड सिंक सूचना' : '⚠️ Cloud Sync Notice',
+            result.syncWarning
+          );
+        }
         navigation.replace('Receipt', {
           customer: {
             ...selectedCustomer,

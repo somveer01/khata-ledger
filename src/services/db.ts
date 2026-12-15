@@ -823,6 +823,30 @@ export const DataRepository = {
     try {
       emit(5, 'क्लाउड से कनेक्ट हो रहा है...');
 
+      // -1. Sync Villages (unsynced locally)
+      const localVillages = await StorageService.getVillages(businessId);
+      if (localVillages.length > 0) {
+        const vSnap = await getDocs(query(collection(db, 'villages'), where('businessId', '==', businessId)));
+        const remoteVIds = new Set(vSnap.docs.map((d) => d.id));
+        const unsyncedVillages = localVillages.filter((v) => !remoteVIds.has(v.id));
+        for (let i = 0; i < unsyncedVillages.length; i += 200) {
+          const chunk = unsyncedVillages.slice(i, i + 200);
+          try {
+            const batch = writeBatch(db);
+            chunk.forEach((v) => {
+              batch.set(
+                doc(db, 'villages', v.id),
+                cleanForFirestore({ ...v, serverTimestamp: serverTimestamp() }),
+                { merge: true }
+              );
+            });
+            await batch.commit();
+          } catch (vErr: any) {
+            report.lastError = vErr?.message || String(vErr);
+          }
+        }
+      }
+
       // 0. Sync Customers (unsynced or updated locally)
       const localCusts = await StorageService.getCustomers(businessId);
       if (localCusts.length > 0) {
@@ -1038,7 +1062,7 @@ export const DataRepository = {
    */
   async recordTransaction(
     transaction: Transaction
-  ): Promise<{ success: boolean; transaction: Transaction; newBalancePaise: number; error?: string }> {
+  ): Promise<{ success: boolean; transaction: Transaction; newBalancePaise: number; error?: string; syncWarning?: string }> {
     const businessId = transaction.businessId;
     const transactions = await StorageService.getTransactions(businessId);
     const customers = await StorageService.getCustomers(businessId);
@@ -1098,6 +1122,7 @@ export const DataRepository = {
 
     const finalizedTx: Transaction = {
       ...transaction,
+      amountPaise: Math.round(Number(transaction.amountPaise) || 0),
       runningBalancePaise: newBalance,
       customerName: transaction.isCounterSale
         ? (transaction.counterCustomerName?.trim() ? `फुटकर - ${transaction.counterCustomerName.trim()}` : 'फुटकर')
@@ -1112,33 +1137,41 @@ export const DataRepository = {
     await StorageService.saveTransactions(businessId, transactions);
     await StorageService.saveCustomers(businessId, customers);
 
-    // Persist to Cloud Firestore if connected (non-blocking background sync)
+    // Persist to Cloud Firestore if connected
+    let syncWarning: string | undefined;
     if (isFirebaseConfigured() && db) {
-      try {
-        const txRef = doc(db, 'transactions', finalizedTx.id);
-        const custRef = doc(db, 'customers', customer.id);
-        const batch = writeBatch(db);
-        batch.set(txRef, cleanForFirestore({
-          ...finalizedTx,
-          serverTimestamp: serverTimestamp(),
-        }));
-        batch.set(
-          custRef,
-          cleanForFirestore({
-            currentBalancePaise: newBalance,
-            totalCreditPaise: customer.totalCreditPaise,
-            totalPaymentPaise: customer.totalPaymentPaise,
-            transactionCount: customer.transactionCount,
-            dueDate: customer.dueDate || null,
-            updatedAt: new Date().toISOString(),
-          }),
-          { merge: true }
-        );
-        await batch.commit().catch((err) => {
+      if (!auth?.currentUser) {
+        syncWarning = 'Firebase लॉगिन सेशन सक्रिय नहीं है। एंट्री फ़ोन में सुरक्षित है, क्लाउड सिंक के लिए कृपया दोबारा लॉगिन करें।';
+      } else {
+        try {
+          const txRef = doc(db, 'transactions', finalizedTx.id);
+          const custRef = doc(db, 'customers', customer.id);
+          const batch = writeBatch(db);
+          batch.set(txRef, cleanForFirestore({
+            ...finalizedTx,
+            serverTimestamp: serverTimestamp(),
+          }));
+          batch.set(
+            custRef,
+            cleanForFirestore({
+              currentBalancePaise: newBalance,
+              totalCreditPaise: customer.totalCreditPaise,
+              totalPaymentPaise: customer.totalPaymentPaise,
+              transactionCount: customer.transactionCount,
+              dueDate: customer.dueDate || null,
+              updatedAt: new Date().toISOString(),
+            }),
+            { merge: true }
+          );
+          await batch.commit();
+        } catch (err: any) {
+          const code = err?.code || '';
+          syncWarning =
+            code === 'permission-denied'
+              ? 'क्लाउड अनुमति नहीं मिली (कृपया दोबारा लॉगिन करें)। एंट्री फ़ोन में सुरक्षित है।'
+              : `क्लाउड सिंक त्रुटि (${err?.message || 'Offline'}) — एंट्री फ़ोन में सुरक्षित है, इंटरनेट आने पर अपने आप सिंक होगी।`;
           console.warn('Firestore transaction sync error (queued locally):', err);
-        });
-      } catch (err) {
-        console.warn('Firestore transaction sync error (queued locally):', err);
+        }
       }
     }
 
@@ -1146,6 +1179,7 @@ export const DataRepository = {
       success: true,
       transaction: finalizedTx,
       newBalancePaise: newBalance,
+      syncWarning,
     };
   },
 

@@ -41,6 +41,11 @@ export const CustomerListScreen: React.FC = () => {
     if (!business) return;
     const cList = await DataRepository.getCustomers(business.id, force);
     setCustomers(cList);
+    if (!force) {
+      DataRepository.getCustomers(business.id, true)
+        .then((freshList) => setCustomers(freshList))
+        .catch(() => {});
+    }
   }, [business]);
 
   useEffect(() => {

@@ -167,10 +167,27 @@ export function calculateDashboardMetrics(
   let customersWithDue = 0;
   let activeCustomers = 0;
 
+  // Group non-reversed transactions by customerId so Dashboard Total Outstanding
+  // always matches the exact Customer Ledger balance calculation.
+  const txByCustomer = new Map<string, Transaction[]>();
+  for (const tx of transactions) {
+    if (tx.isReversed) continue;
+    const arr = txByCustomer.get(tx.customerId);
+    if (arr) {
+      arr.push(tx);
+    } else {
+      txByCustomer.set(tx.customerId, [tx]);
+    }
+  }
+
   for (const c of customers) {
     if (c.status === 'INACTIVE') continue;
     activeCustomers++;
-    const bal = c.currentBalancePaise || 0;
+    const custTxs = txByCustomer.get(c.id);
+    const bal =
+      custTxs && custTxs.length > 0
+        ? calculateCustomerBalance(c.openingBalancePaise || 0, custTxs).netOutstandingPaise
+        : (c.currentBalancePaise || 0);
     totalOutstanding += bal;
     if (bal > 0) {
       customersWithDue++;
