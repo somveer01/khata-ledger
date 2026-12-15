@@ -84,6 +84,7 @@ export const CustomerLedgerScreen: React.FC = () => {
   );
 
   const onRefresh = async () => {
+    if (business) DataRepository.invalidateSyncCache(business.id);
     setRefreshing(true);
     await refreshAllData();
     await loadLedger(true);

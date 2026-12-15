@@ -67,6 +67,7 @@ export const ProductListScreen: React.FC = () => {
   );
 
   const onRefresh = async () => {
+    if (business) DataRepository.invalidateSyncCache(business.id);
     setRefreshing(true);
     await loadData(true);
     setRefreshing(false);
@@ -151,7 +152,9 @@ export const ProductListScreen: React.FC = () => {
     return list;
   }, [products, search, selectedCategory, selectedBrand, sortBy]);
 
-  const renderProductItem = ({ item }: { item: Product }) => {
+  const keyExtractor = useCallback((item: Product) => item.id, []);
+
+  const renderProductItem = useCallback(({ item }: { item: Product }) => {
     const billingRupees = toRupees(item.billingRatePaise);
     const withGstRupees = toRupees(item.withGstRatePaise);
     const sellingRupees = toRupees(item.sellingRatePaise);
@@ -264,7 +267,7 @@ export const ProductListScreen: React.FC = () => {
         </View>
       </Card>
     );
-  };
+  }, [language, navigation, guardAction, handleDeleteProduct]);
 
   return (
     <View style={styles.screen}>
@@ -405,9 +408,13 @@ export const ProductListScreen: React.FC = () => {
         {/* Product List */}
         <FlatList
           data={filteredProducts}
-          keyExtractor={(item) => item.id}
+          keyExtractor={keyExtractor}
           renderItem={renderProductItem}
           contentContainerStyle={styles.listContent}
+          initialNumToRender={15}
+          maxToRenderPerBatch={15}
+          windowSize={5}
+          removeClippedSubviews={Platform.OS !== 'web'}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[Colors.primary]} />}
           ListEmptyComponent={
             <EmptyState

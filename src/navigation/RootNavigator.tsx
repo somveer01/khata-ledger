@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { DashboardScreen } from '../screens/dashboard/DashboardScreen';
@@ -9,25 +9,55 @@ import { VillageDetailScreen } from '../screens/villages/VillageDetailScreen';
 import { AddEntryScreen } from '../screens/transactions/AddEntryScreen';
 import { ReceiptScreen } from '../screens/transactions/ReceiptScreen';
 import { CustomerLedgerScreen } from '../screens/ledger/CustomerLedgerScreen';
-import { ReportsScreen } from '../screens/reports/ReportsScreen';
 import { SettingsScreen } from '../screens/settings/SettingsScreen';
-import { StoreActivityScreen } from '../screens/admin/StoreActivityScreen';
 import { ProductListScreen } from '../screens/products/ProductListScreen';
 import { AddEditProductScreen } from '../screens/products/AddEditProductScreen';
 import { UomMasterScreen } from '../screens/uom/UomMasterScreen';
 import { UomConversionScreen } from '../screens/uom/UomConversionScreen';
 import { SupplierListScreen } from '../screens/suppliers/SupplierListScreen';
-import { PurchaseListScreen } from '../screens/purchases/PurchaseListScreen';
-import { PurchaseEntryScreen } from '../screens/purchases/PurchaseEntryScreen';
-import { StockLedgerScreen } from '../screens/inventory/StockLedgerScreen';
-import { StockAdjustmentScreen } from '../screens/inventory/StockAdjustmentScreen';
-import { DayEndClosingScreen } from '../screens/reconciliation/DayEndClosingScreen';
 import { Colors } from '../constants/theme';
 import { useApp } from '../context/AppContext';
 import { t } from '../i18n';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { View, StyleSheet, Platform } from 'react-native';
+import { View, StyleSheet, Platform, ActivityIndicator } from 'react-native';
+
+const withSuspense = <P extends object>(LazyComp: React.LazyExoticComponent<React.ComponentType<P>>) =>
+  function SuspenseWrapper(props: P) {
+    return (
+      <Suspense
+        fallback={
+          <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: Colors.background }}>
+            <ActivityIndicator size="large" color={Colors.primary} />
+          </View>
+        }
+      >
+        <LazyComp {...props} />
+      </Suspense>
+    );
+  };
+
+const ReportsScreen = withSuspense(
+  React.lazy(() => import('../screens/reports/ReportsScreen').then((m) => ({ default: m.ReportsScreen })))
+);
+const StoreActivityScreen = withSuspense(
+  React.lazy(() => import('../screens/admin/StoreActivityScreen').then((m) => ({ default: m.StoreActivityScreen })))
+);
+const PurchaseListScreen = withSuspense(
+  React.lazy(() => import('../screens/purchases/PurchaseListScreen').then((m) => ({ default: m.PurchaseListScreen })))
+);
+const PurchaseEntryScreen = withSuspense(
+  React.lazy(() => import('../screens/purchases/PurchaseEntryScreen').then((m) => ({ default: m.PurchaseEntryScreen })))
+);
+const StockLedgerScreen = withSuspense(
+  React.lazy(() => import('../screens/inventory/StockLedgerScreen').then((m) => ({ default: m.StockLedgerScreen })))
+);
+const StockAdjustmentScreen = withSuspense(
+  React.lazy(() => import('../screens/inventory/StockAdjustmentScreen').then((m) => ({ default: m.StockAdjustmentScreen })))
+);
+const DayEndClosingScreen = withSuspense(
+  React.lazy(() => import('../screens/reconciliation/DayEndClosingScreen').then((m) => ({ default: m.DayEndClosingScreen })))
+);
 
 const Tab = createBottomTabNavigator();
 

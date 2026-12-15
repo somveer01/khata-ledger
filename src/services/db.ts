@@ -114,7 +114,27 @@ function mergeProductLists(
   return { merged: Array.from(mergedMap.values()), hasLocalAdditionsOrUpdates };
 }
 
+// Short-lived freshness tracker so tab switching doesn't re-download 500+ Firestore docs every second
+const lastRemoteSyncMap = new Map<string, number>();
+const SYNC_COOLDOWN_MS = 20_000;
+
+function isSyncFresh(key: string): boolean {
+  const ts = lastRemoteSyncMap.get(key);
+  return ts !== undefined && Date.now() - ts < SYNC_COOLDOWN_MS;
+}
+
+function markSyncFresh(key: string): void {
+  lastRemoteSyncMap.set(key, Date.now());
+}
+
 export const DataRepository = {
+  invalidateSyncCache(businessId: string): void {
+    for (const key of Array.from(lastRemoteSyncMap.keys())) {
+      if (key.includes(businessId)) {
+        lastRemoteSyncMap.delete(key);
+      }
+    }
+  },
   // -------------------------------------------------------------
   // BUSINESS PROFILE & MULTI-TENANCY
   // -------------------------------------------------------------
@@ -641,14 +661,19 @@ export const DataRepository = {
         return localCustomers;
       };
 
-      if (!forceRefresh && localCustomers.length > 0) {
-        // FAST 0ms PATH: Return local cache immediately, sync in background
-        syncCustomersTask().catch(() => {});
+      const syncKey = `customers_${businessId}`;
+      if ((!forceRefresh || isSyncFresh(syncKey)) && localCustomers.length > 0) {
+        // FAST 0ms PATH: Return local cache immediately; sync in background only if stale
+        if (!isSyncFresh(syncKey)) {
+          syncCustomersTask().then(() => markSyncFresh(syncKey)).catch(() => {});
+        }
         return [...localCustomers];
       }
 
       // Explicit pull-to-refresh or empty local cache: await Firestore
-      return await syncCustomersTask();
+      const res = await syncCustomersTask();
+      markSyncFresh(syncKey);
+      return res;
     }
     return [...localCustomers];
   },
@@ -1072,17 +1097,20 @@ export const DataRepository = {
         return customerId ? localTx.filter((t) => t.customerId === customerId) : localTx;
       };
 
-      if (!forceRefresh && localTx.length > 0) {
-        // FAST 0ms PATH: Return local cache immediately, sync in background
-        syncTransactionsTask().catch(() => {});
-        if (customerId) {
-          return localTx.filter((t) => t.customerId === customerId);
+      const syncKey = customerId ? `tx_${businessId}_${customerId}` : `tx_${businessId}`;
+      const relevantLocal = customerId ? localTx.filter((t) => t.customerId === customerId) : localTx;
+      if ((!forceRefresh || isSyncFresh(syncKey)) && relevantLocal.length > 0) {
+        // FAST 0ms PATH: Return local cache immediately; sync in background only if stale
+        if (!isSyncFresh(syncKey)) {
+          syncTransactionsTask().then(() => markSyncFresh(syncKey)).catch(() => {});
         }
-        return [...localTx];
+        return [...relevantLocal];
       }
 
       // Explicit pull-to-refresh or empty local cache: await Firestore
-      return await syncTransactionsTask();
+      const res = await syncTransactionsTask();
+      markSyncFresh(syncKey);
+      return res;
     }
 
     if (customerId) {
@@ -1173,6 +1201,7 @@ export const DataRepository = {
     // Persist locally
     await StorageService.saveTransactions(businessId, transactions);
     await StorageService.saveCustomers(businessId, customers);
+    this.invalidateSyncCache(businessId);
 
     // Persist to Cloud Firestore if connected
     let syncWarning: string | undefined;
@@ -1663,33 +1692,37 @@ export const DataRepository = {
 
     // If Firebase is configured, try loading from Firestore
     if (isFirebaseConfigured() && db) {
-      // Fast path: if not forceRefresh and we already have local, return immediately and sync background
-      if (!forceRefresh && localProducts.length > 0) {
-        // Sync in background from business doc (MERGE local + remote, never delete local!)
-        getDoc(doc(db, 'businesses', businessId))
-          .then(async (bizDoc) => {
-            if (bizDoc.exists()) {
-              const bizData = bizDoc.data();
-              if (bizData && Array.isArray(bizData.productsCatalog)) {
-                const { cleaned: sanitizedRemote, hadSeed } = sanitizeProductList(bizData.productsCatalog as Product[]);
-                const currentLocal = await StorageService.getProducts(businessId);
-                const { cleaned: sanitizedCurLocal } = sanitizeProductList(currentLocal);
-                const { merged, hasLocalAdditionsOrUpdates } = mergeProductLists(sanitizedCurLocal, sanitizedRemote);
-                await StorageService.saveProducts(businessId, merged);
-                if (hadSeed || hasLocalAdditionsOrUpdates) {
-                  setDoc(
-                    doc(db, 'businesses', businessId),
-                    cleanForFirestore({
-                      productsCatalog: merged,
-                      productsUpdatedAt: new Date().toISOString(),
-                    }),
-                    { merge: true }
-                  ).catch(() => {});
+      // Fast path: if not forceRefresh (or recently synced) and we already have local, return immediately
+      const syncKey = `products_${businessId}`;
+      if ((!forceRefresh || isSyncFresh(syncKey)) && localProducts.length > 0) {
+        if (!isSyncFresh(syncKey)) {
+          // Sync in background from business doc (MERGE local + remote, never delete local!)
+          getDoc(doc(db, 'businesses', businessId))
+            .then(async (bizDoc) => {
+              markSyncFresh(syncKey);
+              if (bizDoc.exists()) {
+                const bizData = bizDoc.data();
+                if (bizData && Array.isArray(bizData.productsCatalog)) {
+                  const { cleaned: sanitizedRemote, hadSeed } = sanitizeProductList(bizData.productsCatalog as Product[]);
+                  const currentLocal = await StorageService.getProducts(businessId);
+                  const { cleaned: sanitizedCurLocal } = sanitizeProductList(currentLocal);
+                  const { merged, hasLocalAdditionsOrUpdates } = mergeProductLists(sanitizedCurLocal, sanitizedRemote);
+                  await StorageService.saveProducts(businessId, merged);
+                  if (hadSeed || hasLocalAdditionsOrUpdates) {
+                    setDoc(
+                      doc(db, 'businesses', businessId),
+                      cleanForFirestore({
+                        productsCatalog: merged,
+                        productsUpdatedAt: new Date().toISOString(),
+                      }),
+                      { merge: true }
+                    ).catch(() => {});
+                  }
                 }
               }
-            }
-          })
-          .catch(() => {});
+            })
+            .catch(() => {});
+        }
         return [...localProducts];
       }
 

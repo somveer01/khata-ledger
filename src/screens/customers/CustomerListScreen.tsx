@@ -59,6 +59,7 @@ export const CustomerListScreen: React.FC = () => {
   );
 
   const onRefresh = async () => {
+    if (business) DataRepository.invalidateSyncCache(business.id);
     setRefreshing(true);
     await loadData(true);
     setRefreshing(false);

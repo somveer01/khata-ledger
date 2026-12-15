@@ -159,6 +159,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
 
   const switchBusiness = async (targetBiz: Business) => {
     StorageService.clearMemoryCache();
+    DataRepository.invalidateSyncCache(targetBiz.id);
     await StorageService.setCurrentBusiness(targetBiz);
     setBusiness(targetBiz);
     DataRepository.syncLocalDataToFirestore(targetBiz.id).catch(() => {});

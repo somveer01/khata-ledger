@@ -47,6 +47,55 @@ service cloud.firestore {
       allow read: if true;
       allow write: if isAuthenticated() && request.auth.uid == userId;
     }
+
+    // Day-end cash closings & daily expenses
+    match /daily_cash_closings/{docId} {
+      allow read: if true;
+      allow create, update, delete: if isAuthenticated();
+    }
+
+    match /daily_expenses/{docId} {
+      allow read: if true;
+      allow create, update, delete: if isAuthenticated();
+    }
+
+    // Suppliers, Purchases, Supplier Payments
+    match /suppliers/{docId} {
+      allow read: if true;
+      allow create, update, delete: if isAuthenticated();
+    }
+
+    match /purchases/{docId} {
+      allow read: if true;
+      allow create, update, delete: if isAuthenticated();
+    }
+
+    match /supplier_payments/{docId} {
+      allow read: if true;
+      allow create, update, delete: if isAuthenticated();
+    }
+
+    // Stock Adjustments & UOM Masters
+    match /stock_adjustments/{docId} {
+      allow read: if true;
+      allow create, update, delete: if isAuthenticated();
+    }
+
+    match /uoms/{docId} {
+      allow read: if true;
+      allow create, update, delete: if isAuthenticated();
+    }
+
+    match /uom_conversions/{docId} {
+      allow read: if true;
+      allow create, update, delete: if isAuthenticated();
+    }
+
+    // App settings (e.g., Google Drive Backup URL)
+    match /app_settings/{docId} {
+      allow read: if true;
+      allow create, update, delete: if isAuthenticated();
+    }
   }
 }
 

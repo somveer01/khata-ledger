@@ -26,6 +26,7 @@ export const DashboardScreen: React.FC = () => {
   const navigation = useNavigation<any>();
   const { business, language, refreshAllData, guardAction, dataVersion } = useApp();
   const [refreshing, setRefreshing] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [metrics, setMetrics] = useState<DashboardMetrics>({
     totalOutstandingPaise: 0,
     todayCreditSalesPaise: 0,
@@ -61,6 +62,7 @@ export const DashboardScreen: React.FC = () => {
       .sort((a, b) => (b.currentBalancePaise || 0) - (a.currentBalancePaise || 0));
     setTopDueCustomers(withDues.slice(0, 4));
     lastLoadedRef.current = { bizId: business.id, version: dataVersion };
+    setInitialLoading(false);
   }, [business, dataVersion]);
 
   useEffect(() => {
@@ -75,6 +77,7 @@ export const DashboardScreen: React.FC = () => {
 
   const onRefresh = async () => {
     lastLoadedRef.current = { bizId: '', version: -1 };
+    if (business) DataRepository.invalidateSyncCache(business.id);
     setRefreshing(true);
     await refreshAllData();
     await loadData(true);
@@ -94,7 +97,9 @@ export const DashboardScreen: React.FC = () => {
           <View style={styles.heroHeader}>
             <View>
               <Text style={styles.heroSubLabel}>{t('totalOutstanding', language)}</Text>
-              <Text style={styles.heroAmount}>{formatCurrency(metrics.totalOutstandingPaise)}</Text>
+              <Text style={styles.heroAmount}>
+                {initialLoading ? '₹ --' : formatCurrency(metrics.totalOutstandingPaise)}
+              </Text>
             </View>
             <View style={styles.heroBadgeBox}>
               <Badge
@@ -113,7 +118,7 @@ export const DashboardScreen: React.FC = () => {
                 <Text style={styles.todayStatLabel}>{t('todayCreditSales', language)}</Text>
               </View>
               <Text style={[styles.todayStatVal, { color: Colors.creditSale }]}>
-                {formatCurrency(metrics.todayCreditSalesPaise)}
+                {initialLoading ? '₹ --' : formatCurrency(metrics.todayCreditSalesPaise)}
               </Text>
             </View>
 
@@ -123,7 +128,7 @@ export const DashboardScreen: React.FC = () => {
                 <Text style={styles.todayStatLabel}>{t('todayPayments', language)}</Text>
               </View>
               <Text style={[styles.todayStatVal, { color: Colors.paymentReceived }]}>
-                {formatCurrency(metrics.todayPaymentsReceivedPaise)}
+                {initialLoading ? '₹ --' : formatCurrency(metrics.todayPaymentsReceivedPaise)}
               </Text>
             </View>
           </View>

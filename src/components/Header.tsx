@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Alert, Image } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -28,6 +28,22 @@ export const Header: React.FC<HeaderProps> = ({
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<any>();
   const [storeModalVisible, setStoreModalVisible] = useState(false);
+  const [isOnline, setIsOnline] = useState(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.addEventListener) return;
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
   const {
     business,
     language,
@@ -40,6 +56,8 @@ export const Header: React.FC<HeaderProps> = ({
     availableBusinesses,
     openDrawer,
   } = useApp();
+
+  const isLive = isFirebaseActive && isOnline;
 
   const handleUserPress = () => {
     const isSomveer = isSuperAdmin;
@@ -124,12 +142,12 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Sync / Offline Status Bar */}
       <View style={styles.syncBar}>
-        <View style={styles.syncIndicator}>
-          <View style={[styles.dot, isFirebaseActive ? styles.dotGreen : styles.dotAmber]} />
+        <View style={[styles.syncIndicator, isLive ? styles.syncPillLive : styles.syncPillOffline]}>
+          <View style={[styles.dot, isLive ? styles.dotGreen : styles.dotAmber]} />
           <Text numberOfLines={1} style={styles.syncText}>
-            {isFirebaseActive
-              ? (language === 'hi' ? 'फ़ायरबेस बैकअप' : 'Cloud Sync')
-              : (language === 'hi' ? 'सुरक्षित ऑफ़लाइन' : 'Offline Mode')}
+            {isLive
+              ? (language === 'hi' ? 'लाइव सिंक' : 'Live')
+              : (language === 'hi' ? 'ऑफ़लाइन' : 'Offline')}
           </Text>
         </View>
 
@@ -260,6 +278,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: BorderRadius.full,
+  },
+  syncPillLive: {
+    backgroundColor: 'rgba(74, 222, 128, 0.16)',
+  },
+  syncPillOffline: {
+    backgroundColor: 'rgba(251, 191, 36, 0.18)',
   },
   dot: {
     width: 8,
