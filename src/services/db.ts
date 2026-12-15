@@ -1166,8 +1166,77 @@ export const DataRepository = {
                 }
               }
             }
-            const pct = 70 + ((i + chunk.length) / unsynced.length) * 25;
+            const pct = 70 + ((i + chunk.length) / unsynced.length) * 20;
             emit(pct, `लेन-देन सिंक (${i + chunk.length}/${unsynced.length})...`, report.syncedTxCount, unsynced.length);
+          }
+        }
+      }
+
+      // 5. Sync all secondary entry collections using one shared table-driven loop
+      const secondarySpecs: {
+        collectionName: string;
+        label: string;
+        getLocal: () => Promise<any[]>;
+      }[] = [
+        { collectionName: 'uoms', label: 'UOM', getLocal: () => StorageService.getUOMs(businessId) },
+        { collectionName: 'uom_conversions', label: 'UOM कन्वर्जन', getLocal: () => StorageService.getUOMConversions(businessId) },
+        { collectionName: 'suppliers', label: 'सप्लायर', getLocal: () => StorageService.getSuppliers(businessId) },
+        { collectionName: 'purchases', label: 'खरीद बिल', getLocal: () => StorageService.getPurchases(businessId) },
+        { collectionName: 'supplier_payments', label: 'सप्लायर भुगतान', getLocal: () => StorageService.getSupplierPayments(businessId) },
+        { collectionName: 'stock_adjustments', label: 'स्टॉक एडजस्टमेंट', getLocal: () => StorageService.getStockAdjustments(businessId) },
+        { collectionName: 'daily_expenses', label: 'दैनिक खर्च', getLocal: () => StorageService.getDailyExpenses(businessId) },
+        { collectionName: 'daily_cash_closings', label: 'गल्ला क्लोजिंग', getLocal: () => StorageService.getDailyCashClosings(businessId) },
+      ];
+
+      emit(92, 'खरीद, स्टॉक, सप्लायर व गल्ला सिंक...');
+      const localLists = await Promise.all(secondarySpecs.map((s) => s.getLocal()));
+      const remoteSnaps = await Promise.all(
+        secondarySpecs.map((spec, idx) =>
+          localLists[idx].length > 0
+            ? withTimeout(
+                getDocsFromServer(query(collection(db, spec.collectionName), where('businessId', '==', businessId))),
+                12000,
+                `${spec.label} लोड`
+              ).catch(() => null)
+            : Promise.resolve(null)
+        )
+      );
+
+      for (let idx = 0; idx < secondarySpecs.length; idx++) {
+        const spec = secondarySpecs[idx];
+        const localItems = localLists[idx];
+        const rSnap = remoteSnaps[idx];
+        if (!localItems.length || !rSnap) continue;
+
+        const remoteMap = new Map<string, any>();
+        rSnap.docs.forEach((d) => remoteMap.set(d.id, d.data()));
+        const toPush = localItems.filter((item) => {
+          if (!item || !item.id) return false;
+          const remote = remoteMap.get(item.id);
+          if (!remote) return true;
+          const localTime = toMillisSafe(item.updatedAt || item.createdAt);
+          const remoteTime = toMillisSafe(remote.updatedAt || remote.createdAt);
+          return localTime > remoteTime + 2000;
+        });
+
+        for (let i = 0; i < toPush.length; i += 200) {
+          const chunk = toPush.slice(i, i + 200);
+          try {
+            const batch = writeBatch(db);
+            chunk.forEach((item) => {
+              batch.set(
+                doc(db, spec.collectionName, item.id),
+                cleanForFirestore({
+                  ...item,
+                  serverTimestamp: serverTimestamp(),
+                }),
+                { merge: true }
+              );
+            });
+            await withTimeout(batch.commit(), 15000, `${spec.label} सिंक`);
+          } catch (secErr: any) {
+            report.lastError = formatFirestoreError(secErr);
+            console.warn(`Sync ${spec.collectionName} error (continuing):`, secErr);
           }
         }
       }
