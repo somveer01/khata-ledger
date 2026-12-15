@@ -114,6 +114,15 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.onLine === false) {
         return;
       }
+      // Pause background auto-sync for 10 minutes if Firestore quota is exhausted
+      const existingStatus = await StorageService.getSyncStatus(bizId).catch(() => null);
+      if (
+        existingStatus?.lastError?.includes('Quota') &&
+        existingStatus.lastAttemptAt &&
+        Date.now() - new Date(existingStatus.lastAttemptAt).getTime() < 10 * 60 * 1000
+      ) {
+        return;
+      }
       isSilentSyncRunningRef.current = true;
       try {
         const report = await DataRepository.syncLocalDataToFirestore(bizId);
@@ -135,7 +144,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       (startupSyncTimer as any).unref();
     }
 
-    const interval = setInterval(runSilentSync, 5 * 60 * 1000);
+    const interval = setInterval(runSilentSync, 15 * 60 * 1000);
     if (typeof (interval as any)?.unref === 'function') {
       (interval as any).unref();
     }

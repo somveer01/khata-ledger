@@ -87,6 +87,27 @@ export function sanitizeProductList(raw: Product[]): { cleaned: Product[]; hadSe
   return { cleaned, hadSeed: cleaned.length !== raw.length };
 }
 
+function toMillisSafe(val: any): number {
+  if (!val) return 0;
+  if (typeof val === 'object' && typeof val.toMillis === 'function') {
+    return val.toMillis();
+  }
+  const ms = new Date(val).getTime();
+  return isNaN(ms) ? 0 : ms;
+}
+
+function formatFirestoreError(err: any): string {
+  const code = err?.code || '';
+  const msg = err?.message || String(err || '');
+  if (code === 'resource-exhausted' || /quota exceeded/i.test(msg)) {
+    return '⚠️ Firebase Daily Quota खत्म हो गया है (20,000 Writes/day)। कल दोपहर 1:30 PM पर रीसेट होगा या Blaze Plan चालू करें।';
+  }
+  if (code === 'permission-denied') {
+    return 'क्लाउड अनुमति नहीं मिली (कृपया दोबारा लॉगिन करें)।';
+  }
+  return msg;
+}
+
 async function assertEmailAuthenticated(): Promise<void> {
   const isTestEnv = typeof process !== 'undefined' && process.env && process.env.JEST_WORKER_ID !== undefined;
   if (isTestEnv) {
@@ -497,7 +518,7 @@ export const DataRepository = {
       } catch (err: any) {
         await StorageService.setSyncStatus(business.id, {
           lastAttemptAt: new Date().toISOString(),
-          lastError: err?.message || 'दुकान प्रोफ़ाइल सिंक त्रुटि',
+          lastError: formatFirestoreError(err),
         }).catch(() => {});
         console.warn('Firestore saveBusiness error:', err);
       }
@@ -1029,7 +1050,7 @@ export const DataRepository = {
             });
             await withTimeout(batch.commit(), 15000, 'गाँव बैच सिंक');
           } catch (vErr: any) {
-            report.lastError = vErr?.message || String(vErr);
+            report.lastError = formatFirestoreError(vErr);
           }
         }
       }
@@ -1041,9 +1062,11 @@ export const DataRepository = {
         custSnap.docs.forEach((d) => remoteCustMap.set(d.id, d.data()));
         const custsToPush = localCusts.filter((c) => {
           const remote = remoteCustMap.get(c.id);
-          const localTime = c.updatedAt ? new Date(c.updatedAt).getTime() : 0;
-          const remoteTime = remote?.updatedAt ? new Date(remote.updatedAt).getTime() : 0;
-          return !remote || localTime > remoteTime;
+          if (!remote) return true;
+          const localTime = toMillisSafe(c.updatedAt);
+          const remoteTime = toMillisSafe(remote?.updatedAt);
+          // Only push if local record is genuinely newer (>2s) to avoid redundant writes
+          return localTime > remoteTime + 2000;
         });
 
         for (let i = 0; i < custsToPush.length; i += 200) {
@@ -1059,7 +1082,7 @@ export const DataRepository = {
             });
             await withTimeout(batch.commit(), 15000, 'ग्राहक बैच सिंक');
           } catch (custErr: any) {
-            report.lastError = custErr?.message || String(custErr);
+            report.lastError = formatFirestoreError(custErr);
             console.warn('Sync customer batch error (continuing):', custErr);
           }
           emit(35 + ((i + chunk.length) / Math.max(1, custsToPush.length)) * 20, `ग्राहक सिंक (${i + chunk.length}/${custsToPush.length})...`);
@@ -1093,7 +1116,7 @@ export const DataRepository = {
           await StorageService.saveProducts(businessId, merged);
         }
       } catch (prodErr: any) {
-        report.lastError = prodErr?.message || String(prodErr);
+        report.lastError = formatFirestoreError(prodErr);
         console.warn('Sync products error (continuing):', prodErr);
       }
 
@@ -1139,7 +1162,7 @@ export const DataRepository = {
                   report.syncedTxCount++;
                 } catch (txErr: any) {
                   report.failedTxCount++;
-                  report.lastError = txErr?.message || batchErr?.message || String(txErr);
+                  report.lastError = formatFirestoreError(txErr || batchErr);
                 }
               }
             }
@@ -1149,7 +1172,7 @@ export const DataRepository = {
         }
       }
     } catch (err: any) {
-      report.lastError = err?.message || String(err);
+      report.lastError = formatFirestoreError(err);
       console.warn('syncLocalDataToFirestore error:', err);
     }
     const nowIso = new Date().toISOString();
@@ -1181,22 +1204,6 @@ export const DataRepository = {
         try {
           const snap = await getDocs(q);
           const allLocal = await StorageService.getTransactions(businessId);
-          const remoteIds = new Set(snap.docs.map((d) => d.id));
-
-          // Auto-sync any local transactions not yet in Firestore
-          const unsynced = allLocal.filter((t) => !remoteIds.has(t.id));
-          if (unsynced.length > 0) {
-            for (const tx of unsynced) {
-              setDoc(
-                doc(db, 'transactions', tx.id),
-                cleanForFirestore({
-                  ...tx,
-                  serverTimestamp: serverTimestamp(),
-                }),
-                { merge: true }
-              ).catch(() => {});
-            }
-          }
 
           if (!snap.empty) {
             const list = snap.docs.map((d) => d.data() as Transaction);
@@ -1406,11 +1413,9 @@ export const DataRepository = {
             .catch((err) => {
               const code = err?.code || '';
               const reason =
-                code === 'permission-denied'
-                  ? 'क्लाउड अनुमति नहीं मिली (कृपया दोबारा लॉगिन करें)'
-                  : code === 'unavailable'
+                code === 'unavailable'
                   ? 'इंटरनेट बंद या नेटवर्क बहुत धीमा है'
-                  : err?.message || 'नेटवर्क या सर्वर त्रुटि';
+                  : formatFirestoreError(err);
               StorageService.setSyncStatus(businessId, {
                 lastAttemptAt: new Date().toISOString(),
                 lastError: reason,
