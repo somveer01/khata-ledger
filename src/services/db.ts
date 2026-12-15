@@ -847,8 +847,22 @@ export const DataRepository = {
     };
     if (!isFirebaseConfigured() || !db) {
       report.lastError = 'Firebase configured नहीं है';
+      emit(100, 'Firebase कॉन्फ़िगर नहीं है');
       return report;
     }
+    if (!auth?.currentUser) {
+      report.lastError = 'Firebase लॉगिन सेशन सक्रिय नहीं है (Auth Null)। कृपया लॉगआउट करके दोबारा ईमेल-पासवर्ड से लॉगिन करें।';
+      emit(100, 'लॉगिन सेशन सक्रिय नहीं है');
+      return report;
+    }
+
+    const withTimeout = <T,>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
+      Promise.race([
+        promise,
+        new Promise<T>((_, reject) =>
+          setTimeout(() => reject(new Error(`${label} टाइमआउट (${ms / 1000}s) — इंटरनेट धीमा या बंद है।`)), ms)
+        ),
+      ]);
     try {
       emit(5, 'क्लाउड से कनेक्ट हो रहा है...');
 
@@ -938,7 +952,7 @@ export const DataRepository = {
                   { merge: true }
                 );
               });
-              await batch.commit();
+              await withTimeout(batch.commit(), 15000, 'ट्रांजैक्शन सिंक');
               report.syncedTxCount += chunk.length;
             } catch (batchErr: any) {
               // Fallback to per-item if a single doc in chunk is invalid
@@ -968,47 +982,41 @@ export const DataRepository = {
 
       emit(90, 'प्रोडक्ट व रेट मास्टर सिंक...');
 
-      // 2. Sync Products (Dual sync: businesses doc + products collection)
+      // 2. Sync Products (Merge local + remote so nothing is ever lost, with timeout)
       let localProducts = await StorageService.getProducts(businessId);
       const { cleaned: sanitizedLocal, hadSeed } = sanitizeProductList(localProducts);
       if (hadSeed) {
         localProducts = sanitizedLocal;
         await StorageService.saveProducts(businessId, sanitizedLocal);
       }
-      if (localProducts.length > 0) {
-        // A. Update businesses/{businessId} doc (ALWAYS PERMITTED by cloud security rules)
-        await setDoc(
-          doc(db, 'businesses', businessId),
-          cleanForFirestore({
-            productsCatalog: localProducts,
-            productsUpdatedAt: new Date().toISOString(),
-          }),
-          { merge: true }
-        ).catch((err) => console.warn('Sync products to business doc error:', err));
 
-        // B. Also push to standalone products collection
-        Promise.all(
-          localProducts.map((p) =>
+      try {
+        const bizSnap = await withTimeout(getDoc(doc(db, 'businesses', businessId)), 12000, 'रेट मास्टर लोड');
+        const remoteCatalog = bizSnap.exists() && Array.isArray(bizSnap.data()?.productsCatalog)
+          ? sanitizeProductList(bizSnap.data()!.productsCatalog as Product[]).cleaned
+          : [];
+        const { merged, hasLocalAdditionsOrUpdates } = mergeProductLists(localProducts, remoteCatalog);
+
+        if (merged.length > 0 && (hasLocalAdditionsOrUpdates || hadSeed || remoteCatalog.length === 0)) {
+          await StorageService.saveProducts(businessId, merged);
+          await withTimeout(
             setDoc(
-              doc(db, 'products', p.id),
+              doc(db, 'businesses', businessId),
               cleanForFirestore({
-                ...p,
-                serverTimestamp: serverTimestamp(),
+                productsCatalog: merged,
+                productsUpdatedAt: new Date().toISOString(),
               }),
               { merge: true }
-            ).catch(() => {})
-          )
-        ).catch((err) => console.warn('Sync products collection error:', err));
-      } else if (hadSeed) {
-        // Purged seed items from business doc
-        await setDoc(
-          doc(db, 'businesses', businessId),
-          cleanForFirestore({
-            productsCatalog: [],
-            productsUpdatedAt: new Date().toISOString(),
-          }),
-          { merge: true }
-        ).catch((err) => console.warn('Sync empty products to business doc error:', err));
+            ),
+            15000,
+            'प्रोडक्ट कैटलॉग सिंक'
+          );
+        } else if (merged.length > 0) {
+          await StorageService.saveProducts(businessId, merged);
+        }
+      } catch (prodErr: any) {
+        report.lastError = prodErr?.message || String(prodErr);
+        console.warn('Sync products error (continuing):', prodErr);
       }
     } catch (err: any) {
       report.lastError = err?.message || String(err);

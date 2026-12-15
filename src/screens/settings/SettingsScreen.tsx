@@ -151,9 +151,14 @@ export const SettingsScreen: React.FC = () => {
         setSyncProgress({ percent: p.percent, label: p.label, failed: p.failed });
       });
       setSyncProgress({ percent: 95, label: 'ताज़ा डेटा लोड हो रहा है...', failed: report.failedTxCount });
-      await DataRepository.getCustomers(business.id, true);
-      await DataRepository.getTransactions(business.id, undefined, true);
-      await refreshAllData();
+      await Promise.race([
+        Promise.all([
+          DataRepository.getCustomers(business.id, true),
+          DataRepository.getTransactions(business.id, undefined, true),
+          refreshAllData(),
+        ]),
+        new Promise((resolve) => setTimeout(resolve, 10000)),
+      ]);
       setSyncProgress({ percent: 100, label: report.lastError ? 'सिंक में त्रुटि' : '100% सिंक पूर्ण!', failed: report.failedTxCount });
       const details = [
         `शॉप ID: ${report.businessId}`,
