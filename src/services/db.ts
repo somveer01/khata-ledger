@@ -1086,7 +1086,7 @@ export const DataRepository = {
               }),
               { merge: true }
             ),
-            45000,
+            15000,
             'प्रोडक्ट कैटलॉग सिंक'
           );
         } else if (merged.length > 0) {

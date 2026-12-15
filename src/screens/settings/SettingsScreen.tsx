@@ -491,21 +491,7 @@ export const SettingsScreen: React.FC = () => {
 
   const handleCheckUpdates = async () => {
     setCheckingUpdate(true);
-    let syncBlockedReason: string | undefined;
     try {
-      // Safety First: Always sync any unsynced local data to Firestore before updating/reloading the app
-      if (business?.id && isFirebaseActive && isAuthenticated) {
-        try {
-          const { DataRepository } = await import('../../services/db');
-          const syncReport = await DataRepository.syncLocalDataToFirestore(business.id);
-          if (syncReport.lastError || syncReport.failedTxCount > 0) {
-            syncBlockedReason = syncReport.lastError || `${syncReport.failedTxCount} एंट्री अभी सिंक नहीं हुई हैं।`;
-          }
-        } catch (e: any) {
-          syncBlockedReason = e?.message || 'सिंक पूरा नहीं हो सका।';
-        }
-      }
-
       if (Platform.OS === 'web' && typeof window !== 'undefined') {
         if ('caches' in window && typeof window.caches?.keys === 'function') {
           const keys = await window.caches.keys();
@@ -520,30 +506,23 @@ export const SettingsScreen: React.FC = () => {
     } catch {
       // ignore network errors
     }
-    setTimeout(() => {
-      setCheckingUpdate(false);
-      if (Platform.OS === 'web') {
-        const updateMsg = syncBlockedReason
-          ? (language === 'hi'
-              ? `⚠️ ध्यान दें: कुछ लोकल डेटा अभी क्लाउड पर सिंक नहीं हुआ है (${syncBlockedReason})। ऐप रीलोड करने से लोकल डेटा डिलीट नहीं होगा, लेकिन पहले इंटरनेट/लॉगिन से सिंक कर लेना सुरक्षित है। क्या अभी रीलोड करें?`
-              : `⚠️ Note: Some local data is not synced yet (${syncBlockedReason}). Reloading will not delete local data, but syncing first is recommended. Reload now?`)
-          : (language === 'hi'
-              ? '✅ सारा लोकल डेटा क्लाउड पर सिंक है और नया अपडेट तैयार है (कोई डेटा नहीं हटेगा)। अभी ऐप रीलोड करें?'
-              : '✅ All local data is synced and the latest update is ready. Reload app now?');
-        confirmAction(
-          t('updateApp', language),
-          updateMsg,
-          () => {
-            window.location.reload();
-          },
-          language === 'hi' ? 'रीलोड करें' : 'Reload',
-          t('cancel', language),
-          syncBlockedReason ? 'warning' : 'info'
-        );
-      } else {
-        showAlert(t('updateApp', language), t('appUpToDate', language), undefined, 'success');
-      }
-    }, 500);
+    setCheckingUpdate(false);
+    if (Platform.OS === 'web') {
+      confirmAction(
+        t('updateApp', language),
+        language === 'hi'
+          ? 'नया अपडेट तैयार है (आपका सारा IndexedDB डेटा सुरक्षित रहेगा)। अभी ऐप रीलोड करें?'
+          : 'Latest update is ready (all your IndexedDB data stays safe). Reload app now?',
+        () => {
+          window.location.reload();
+        },
+        language === 'hi' ? 'रीलोड करें' : 'Reload',
+        t('cancel', language),
+        'info'
+      );
+    } else {
+      showAlert(t('updateApp', language), t('appUpToDate', language), undefined, 'success');
+    }
   };
 
   return (
