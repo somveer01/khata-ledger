@@ -1185,115 +1185,150 @@ export const DataRepository = {
   async recordTransaction(
     transaction: Transaction
   ): Promise<{ success: boolean; transaction: Transaction; newBalancePaise: number; error?: string; syncWarning?: string }> {
+    const res = await this.recordTransactionsBatch([transaction]);
+    return {
+      success: res.success,
+      transaction: res.transactions[0] || transaction,
+      newBalancePaise: res.newBalancePaise,
+      error: res.error,
+      syncWarning: res.syncWarning,
+    };
+  },
+
+  /**
+   * Records one or more financial transactions (e.g. Sale + immediate Payment)
+   * in a single local write and a single atomic Firestore writeBatch (max 4s wait).
+   */
+  async recordTransactionsBatch(
+    txList: Transaction[]
+  ): Promise<{ success: boolean; transactions: Transaction[]; newBalancePaise: number; error?: string; syncWarning?: string }> {
     await assertEmailAuthenticated();
-    const businessId = transaction.businessId;
+    if (!txList.length) {
+      return { success: true, transactions: [], newBalancePaise: 0 };
+    }
+
+    const businessId = txList[0].businessId;
     const transactions = await StorageService.getTransactions(businessId);
     const customers = await StorageService.getCustomers(businessId);
 
-    // 1. Idempotency Check: Prevent duplicate submission on double-tap or network retry
-    if (transaction.idempotencyKey) {
-      const existing = transactions.find((t) => t.idempotencyKey === transaction.idempotencyKey);
-      if (existing) {
-        const cust = customers.find((c) => c.id === transaction.customerId);
-        return {
-          success: true,
-          transaction: existing,
-          newBalancePaise: cust?.currentBalancePaise || 0,
-        };
-      }
-    }
+    const finalizedList: Transaction[] = [];
+    const touchedCustomerIds = new Set<string>();
+    let lastBalance = 0;
 
-    const customerIndex = customers.findIndex((c) => c.id === transaction.customerId);
-    if (customerIndex < 0) {
-      return {
-        success: false,
-        error: 'Customer not found',
-        transaction,
-        newBalancePaise: 0,
-      };
-    }
-
-    const customer = customers[customerIndex];
-    let change = 0;
-    if (transaction.type === 'CREDIT_SALE') {
-      change = transaction.amountPaise;
-      customer.totalCreditPaise = (customer.totalCreditPaise || 0) + transaction.amountPaise;
-      if (transaction.dueDate) {
-        if (!customer.dueDate || (customer.currentBalancePaise || 0) <= 0) {
-          customer.dueDate = transaction.dueDate;
-        } else if (transaction.dueDate < customer.dueDate) {
-          customer.dueDate = transaction.dueDate;
+    for (const tx of txList) {
+      if (tx.idempotencyKey) {
+        const existing = transactions.find((t) => t.idempotencyKey === tx.idempotencyKey);
+        if (existing) {
+          const cust = customers.find((c) => c.id === tx.customerId);
+          lastBalance = cust?.currentBalancePaise || 0;
+          finalizedList.push(existing);
+          continue;
         }
       }
-    } else if (transaction.type === 'PAYMENT') {
-      const discount = transaction.discountPaise || 0;
-      change = -(transaction.amountPaise + discount);
-      customer.totalPaymentPaise = (customer.totalPaymentPaise || 0) + transaction.amountPaise;
-    } else if (transaction.type === 'ADJUSTMENT') {
-      change = transaction.amountPaise;
-    } else if (transaction.type === 'REVERSAL') {
-      change = -transaction.amountPaise;
+
+      const customerIndex = customers.findIndex((c) => c.id === tx.customerId);
+      if (customerIndex < 0) {
+        return {
+          success: false,
+          transactions: finalizedList,
+          newBalancePaise: 0,
+          error: 'Customer not found',
+        };
+      }
+
+      const customer = customers[customerIndex];
+      let change = 0;
+      if (tx.type === 'CREDIT_SALE') {
+        change = tx.amountPaise;
+        customer.totalCreditPaise = (customer.totalCreditPaise || 0) + tx.amountPaise;
+        if (tx.dueDate) {
+          if (!customer.dueDate || (customer.currentBalancePaise || 0) <= 0) {
+            customer.dueDate = tx.dueDate;
+          } else if (tx.dueDate < customer.dueDate) {
+            customer.dueDate = tx.dueDate;
+          }
+        }
+      } else if (tx.type === 'PAYMENT') {
+        const discount = tx.discountPaise || 0;
+        change = -(tx.amountPaise + discount);
+        customer.totalPaymentPaise = (customer.totalPaymentPaise || 0) + tx.amountPaise;
+      } else if (tx.type === 'ADJUSTMENT') {
+        change = tx.amountPaise;
+      } else if (tx.type === 'REVERSAL') {
+        change = -tx.amountPaise;
+      }
+
+      const newBalance = (customer.currentBalancePaise || 0) + change;
+      customer.currentBalancePaise = newBalance;
+      customer.transactionCount = (customer.transactionCount || 0) + 1;
+      if (newBalance <= 0) {
+        customer.dueDate = undefined;
+      }
+      customer.updatedAt = new Date().toISOString();
+      lastBalance = newBalance;
+
+      const finalizedTx: Transaction = {
+        ...tx,
+        amountPaise: Math.round(Number(tx.amountPaise) || 0),
+        runningBalancePaise: newBalance,
+        customerName: tx.isCounterSale
+          ? (tx.counterCustomerName?.trim() ? `फुटकर - ${tx.counterCustomerName.trim()}` : 'फुटकर')
+          : customer.name,
+        villageName: customer.villageName,
+      };
+
+      transactions.push(finalizedTx);
+      customers[customerIndex] = customer;
+      finalizedList.push(finalizedTx);
+      touchedCustomerIds.add(customer.id);
     }
 
-    const newBalance = (customer.currentBalancePaise || 0) + change;
-    customer.currentBalancePaise = newBalance;
-    customer.transactionCount = (customer.transactionCount || 0) + 1;
-    if (newBalance <= 0) {
-      customer.dueDate = undefined;
+    // Persist locally once for the whole batch
+    if (touchedCustomerIds.size > 0) {
+      await StorageService.saveTransactions(businessId, transactions);
+      await StorageService.saveCustomers(businessId, customers);
+      this.invalidateSyncCache(businessId);
     }
-    customer.updatedAt = new Date().toISOString();
 
-    const finalizedTx: Transaction = {
-      ...transaction,
-      amountPaise: Math.round(Number(transaction.amountPaise) || 0),
-      runningBalancePaise: newBalance,
-      customerName: transaction.isCounterSale
-        ? (transaction.counterCustomerName?.trim() ? `फुटकर - ${transaction.counterCustomerName.trim()}` : 'फुटकर')
-        : customer.name,
-      villageName: customer.villageName,
-    };
-
-    transactions.push(finalizedTx);
-    customers[customerIndex] = customer;
-
-    // Persist locally
-    await StorageService.saveTransactions(businessId, transactions);
-    await StorageService.saveCustomers(businessId, customers);
-    this.invalidateSyncCache(businessId);
-
-    // Persist to Cloud Firestore if connected
+    // Persist to Cloud Firestore in a single atomic batch
     let syncWarning: string | undefined;
-    if (isFirebaseConfigured() && db) {
+    if (touchedCustomerIds.size > 0 && isFirebaseConfigured() && db) {
       if (!auth?.currentUser) {
         syncWarning = 'Firebase लॉगिन सेशन सक्रिय नहीं है। एंट्री फ़ोन में सुरक्षित है, क्लाउड सिंक के लिए कृपया दोबारा लॉगिन करें।';
       } else {
         try {
-          const txRef = doc(db, 'transactions', finalizedTx.id);
-          const custRef = doc(db, 'customers', customer.id);
           const batch = writeBatch(db);
-          batch.set(txRef, cleanForFirestore({
-            ...finalizedTx,
-            serverTimestamp: serverTimestamp(),
-          }));
-          batch.set(
-            custRef,
-            cleanForFirestore({
-              currentBalancePaise: newBalance,
-              totalCreditPaise: customer.totalCreditPaise,
-              totalPaymentPaise: customer.totalPaymentPaise,
-              transactionCount: customer.transactionCount,
-              dueDate: customer.dueDate || null,
-              updatedAt: new Date().toISOString(),
-            }),
-            { merge: true }
-          );
+          for (const ftx of finalizedList) {
+            batch.set(
+              doc(db, 'transactions', ftx.id),
+              cleanForFirestore({
+                ...ftx,
+                serverTimestamp: serverTimestamp(),
+              })
+            );
+          }
+          for (const custId of touchedCustomerIds) {
+            const cust = customers.find((c) => c.id === custId);
+            if (!cust) continue;
+            batch.set(
+              doc(db, 'customers', cust.id),
+              cleanForFirestore({
+                currentBalancePaise: cust.currentBalancePaise,
+                totalCreditPaise: cust.totalCreditPaise,
+                totalPaymentPaise: cust.totalPaymentPaise,
+                transactionCount: cust.transactionCount,
+                dueDate: cust.dueDate || null,
+                updatedAt: cust.updatedAt || new Date().toISOString(),
+              }),
+              { merge: true }
+            );
+          }
           const commitPromise = batch.commit();
           const timedOut = await Promise.race([
             commitPromise.then(() => false),
             new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 4000)),
           ]);
           if (timedOut) {
-            // Keep background commit alive and let silent auto-sync guarantee cloud delivery
             commitPromise.catch((err) => {
               console.warn('Firestore background commit error (will retry via auto-sync):', err);
             });
@@ -1312,8 +1347,8 @@ export const DataRepository = {
 
     return {
       success: true,
-      transaction: finalizedTx,
-      newBalancePaise: newBalance,
+      transactions: finalizedList,
+      newBalancePaise: lastBalance,
       syncWarning,
     };
   },

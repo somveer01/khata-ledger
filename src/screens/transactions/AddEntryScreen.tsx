@@ -653,11 +653,8 @@ export const AddEntryScreen: React.FC = () => {
           idempotencyKey: `idemp_udhaar_${Date.now()}_${Math.random().toString(36).substring(7)}`,
         };
 
-        const result = await DataRepository.recordTransaction(tx);
-        let finalBalancePaise = result.newBalancePaise;
-
-        // If customer paid an amount at the time of sale, record corresponding PAYMENT
-        if (result.success && hasReceived) {
+        const txBatch: Transaction[] = [tx];
+        if (hasReceived) {
           const payTx: Transaction = {
             id: `tx_pay_${Date.now() + 1}`,
             businessId: business!.id,
@@ -681,11 +678,18 @@ export const AddEntryScreen: React.FC = () => {
             counterCustomerName: isCounterSale ? (counterCustomerName.trim() || undefined) : undefined,
             idempotencyKey: `idemp_pay_sale_${tx.id}`,
           };
-          const payResult = await DataRepository.recordTransaction(payTx);
-          if (payResult.success) {
-            finalBalancePaise = payResult.newBalancePaise;
-          }
+          txBatch.push(payTx);
         }
+
+        const batchResult = await DataRepository.recordTransactionsBatch(txBatch);
+        const result = {
+          success: batchResult.success,
+          transaction: batchResult.transactions[0] || tx,
+          newBalancePaise: batchResult.newBalancePaise,
+          error: batchResult.error,
+          syncWarning: batchResult.syncWarning,
+        };
+        const finalBalancePaise = batchResult.newBalancePaise;
 
         refreshAllData().catch(() => {});
         setLoading(false);
