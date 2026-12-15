@@ -1,5 +1,5 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
-import { AppState, AppStateStatus } from 'react-native';
+import React, { createContext, useContext, useState, useEffect, useRef, ReactNode } from 'react';
+import { AppState, AppStateStatus, Platform } from 'react-native';
 import { Business, SupportedLanguage, AppUser } from '../types';
 import { StorageService } from '../services/storage';
 import { DataRepository } from '../services/db';
@@ -97,6 +97,56 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       sub.remove();
     };
   }, [isSuperAdmin, business?.id]);
+
+  // Silent Auto-Sync Watcher (on online event, AppState active, and every 5 minutes)
+  const isSilentSyncRunningRef = useRef(false);
+  useEffect(() => {
+    const bizId = business?.id;
+    if (!bizId || !user || isGuest || !isFirebaseConfigured()) return;
+
+    const runSilentSync = async () => {
+      if (isSilentSyncRunningRef.current) return;
+      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return;
+      }
+      isSilentSyncRunningRef.current = true;
+      try {
+        const report = await DataRepository.syncLocalDataToFirestore(bizId);
+        if (report.syncedTxCount > 0) {
+          setDataVersion((v) => v + 1);
+        }
+      } catch {
+        // Silent background sync — retry on next trigger
+      } finally {
+        isSilentSyncRunningRef.current = false;
+      }
+    };
+
+    const interval = setInterval(runSilentSync, 5 * 60 * 1000);
+    if (typeof (interval as any)?.unref === 'function') {
+      (interval as any).unref();
+    }
+
+    const appStateSub = AppState.addEventListener('change', (nextState: AppStateStatus) => {
+      if (nextState === 'active') {
+        runSilentSync();
+      }
+    });
+
+    let hasWindowListener = false;
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('online', runSilentSync);
+      hasWindowListener = true;
+    }
+
+    return () => {
+      clearInterval(interval);
+      appStateSub.remove();
+      if (hasWindowListener && typeof window !== 'undefined') {
+        window.removeEventListener('online', runSilentSync);
+      }
+    };
+  }, [business?.id, user, isGuest]);
 
   const refreshAvailableBusinesses = async () => {
     if (checkIsSuperAdmin(user?.email)) {
