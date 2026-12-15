@@ -49,7 +49,7 @@ const EXPENSE_CATEGORIES: {
 
 export const DayEndClosingScreen: React.FC = () => {
   const navigation = useNavigation<any>();
-  const { business, language } = useApp();
+  const { business, language, isAuthenticated, guardAction } = useApp();
 
   const [targetDate, setTargetDate] = useState<string>(getTodayIST());
   const [loading, setLoading] = useState(true);
@@ -301,6 +301,7 @@ _Khata-Book ऐप द्वारा प्रमाणित_`;
 
   // Add / Save Expense
   const handleSaveExpense = async () => {
+    if (!isAuthenticated) { guardAction(() => handleSaveExpense()); return; }
     if (!business) return;
     if (isLocked) {
       showAlert(
@@ -349,6 +350,7 @@ _Khata-Book ऐप द्वारा प्रमाणित_`;
   };
 
   const handleDeleteExpense = (id: string) => {
+    if (!isAuthenticated) { guardAction(() => handleDeleteExpense(id)); return; }
     if (!business) return;
     if (isLocked) {
       showAlert(
@@ -371,6 +373,7 @@ _Khata-Book ऐप द्वारा प्रमाणित_`;
 
   // Save Opening Cash as Draft when clicking "हो गया"
   const handleToggleEditOpening = async () => {
+    if (!isAuthenticated) { guardAction(() => handleToggleEditOpening()); return; }
     if (!isEditingOpening) {
       setIsEditingOpening(true);
       return;
@@ -436,6 +439,7 @@ _Khata-Book ऐप द्वारा प्रमाणित_`;
 
   // Lock & Save Closing
   const handleLockClosing = async () => {
+    if (!isAuthenticated) { guardAction(() => handleLockClosing()); return; }
     if (!business) return;
     if (isLocked) {
       showAlert(

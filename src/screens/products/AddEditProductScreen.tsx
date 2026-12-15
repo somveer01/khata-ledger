@@ -37,7 +37,7 @@ const GST_SLABS = [0, 5, 12, 18, 28];
 export const AddEditProductScreen: React.FC = () => {
   const navigation = useNavigation<any>();
   const route = useRoute<any>();
-  const { business, language } = useApp();
+  const { business, language, isAuthenticated, guardAction } = useApp();
 
   const existingProduct: Product | undefined = route.params?.product;
   const isEditing = !!existingProduct;
@@ -135,6 +135,7 @@ export const AddEditProductScreen: React.FC = () => {
   const profitPerUnit = Math.round((sellingNum - withGstNum) * 100) / 100;
 
   const handleSave = async () => {
+    if (!isAuthenticated) { guardAction(() => handleSave()); return; }
     if (!business) return;
 
     if (!brandName.trim()) {

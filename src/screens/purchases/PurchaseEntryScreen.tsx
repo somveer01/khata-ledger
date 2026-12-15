@@ -31,7 +31,7 @@ import { BarcodeScannerModal } from '../../components/BarcodeScannerModal';
 export const PurchaseEntryScreen: React.FC = () => {
   const navigation = useNavigation<any>();
   const route = useRoute<any>();
-  const { business, language } = useApp();
+  const { business, language, isAuthenticated, guardAction } = useApp();
 
   const editInvoice: PurchaseInvoice | undefined = route.params?.editInvoice;
 
@@ -423,6 +423,7 @@ export const PurchaseEntryScreen: React.FC = () => {
   const calculatedDueAmountPaise = Math.max(0, totalAmountPaise - calculatedPaidAmountPaise);
 
   const handleSavePurchase = async () => {
+    if (!isAuthenticated) { guardAction(() => handleSavePurchase()); return; }
     if (!business) return;
     if (!supplierName.trim()) {
       showAlert(language === 'hi' ? 'त्रुटि' : 'Error', language === 'hi' ? 'कृपया सप्लायर का नाम चुनें या दर्ज करें।' : 'Please specify supplier.', undefined, 'danger');

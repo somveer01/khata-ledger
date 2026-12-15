@@ -38,7 +38,7 @@ const ADJUSTMENT_TYPES: { key: StockAdjustmentType; labelHi: string; labelEn: st
 export const StockAdjustmentScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<any>();
-  const { business, language } = useApp();
+  const { business, language, isAuthenticated, guardAction } = useApp();
 
   const [adjustments, setAdjustments] = useState<StockAdjustment[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -116,6 +116,7 @@ export const StockAdjustmentScreen: React.FC = () => {
   };
 
   const handleSave = async () => {
+    if (!isAuthenticated) { guardAction(() => handleSave()); return; }
     if (!business) return;
     if (!selectedProductId && !selectedProduct) {
       showAlert(
@@ -181,6 +182,7 @@ export const StockAdjustmentScreen: React.FC = () => {
   };
 
   const handleDelete = (item: StockAdjustment) => {
+    if (!isAuthenticated) { guardAction(() => handleDelete(item)); return; }
     if (!business) return;
     const typeMeta = ADJUSTMENT_TYPES.find((t) => t.key === item.adjustmentType);
 

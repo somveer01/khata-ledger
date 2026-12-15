@@ -27,7 +27,7 @@ type FilterCategory = 'ALL' | UOMCategory;
 
 export const UomMasterScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
-  const { business, language } = useApp();
+  const { business, language, isAuthenticated, guardAction } = useApp();
 
   const [loading, setLoading] = useState(true);
   const [uoms, setUoms] = useState<UnitOfMeasurement[]>([]);
@@ -96,6 +96,7 @@ export const UomMasterScreen: React.FC = () => {
   };
 
   const handleSave = async () => {
+    if (!isAuthenticated) { guardAction(() => handleSave()); return; }
     if (!business) return;
     if (!code.trim()) {
       showAlert(language === 'hi' ? 'त्रुटि' : 'Error', language === 'hi' ? 'कृपया इकाई कोड (उदा. BOX, KG) दर्ज करें।' : 'Please enter UOM code.', undefined, 'danger');
@@ -133,6 +134,7 @@ export const UomMasterScreen: React.FC = () => {
   };
 
   const handleDelete = (item: UnitOfMeasurement) => {
+    if (!isAuthenticated) { guardAction(() => handleDelete(item)); return; }
     if (!business) return;
     if (item.isSystemDefault) {
       showAlert(language === 'hi' ? 'सूचना' : 'Info', language === 'hi' ? 'यह सिस्टम डिफ़ॉल्ट इकाई है और इसे हटाया नहीं जा सकता।' : 'System default unit cannot be deleted.', undefined, 'warning');

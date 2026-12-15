@@ -25,7 +25,7 @@ import { t } from '../../i18n';
 
 export const UomConversionScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
-  const { business, language } = useApp();
+  const { business, language, isAuthenticated, guardAction } = useApp();
 
   const [loading, setLoading] = useState(true);
   const [conversions, setConversions] = useState<UnitConversion[]>([]);
@@ -107,6 +107,7 @@ export const UomConversionScreen: React.FC = () => {
   };
 
   const handleSave = async () => {
+    if (!isAuthenticated) { guardAction(() => handleSave()); return; }
     if (!business) return;
     if (!fromUomId || !toUomId) {
       showAlert(
@@ -183,6 +184,7 @@ export const UomConversionScreen: React.FC = () => {
   };
 
   const handleDelete = (item: UnitConversion) => {
+    if (!isAuthenticated) { guardAction(() => handleDelete(item)); return; }
     if (!business) return;
 
     confirmAction(

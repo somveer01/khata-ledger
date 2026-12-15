@@ -395,12 +395,17 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     setOnAuthSuccessCallback(undefined);
   };
 
+  const hasVerifiedEmail = !!(user?.email && user.email.trim()) && !isGuest;
+
   const guardAction = (action: () => void, promptMessage?: string) => {
-    if (user && !isGuest) {
+    if (hasVerifiedEmail) {
       action();
     } else {
       showAuthModal(
-        promptMessage || (language === 'hi' ? 'प्रविष्टि करने के लिए कृपया लॉगिन करें' : 'Please login or register to add entries'),
+        promptMessage ||
+          (language === 'hi'
+            ? 'बिना ईमेल आईडी लॉगिन के कोई भी एंट्री नहीं होगी। कृपया ईमेल से लॉगिन करें।'
+            : 'Email login is required to add or edit entries. Please login with your email.'),
         action
       );
     }
@@ -416,7 +421,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
         pendingSyncCount,
         user,
         isGuest,
-        isAuthenticated: !!user && !isGuest,
+        isAuthenticated: hasVerifiedEmail,
         login,
         register,
         resetPassword,

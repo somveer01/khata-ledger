@@ -26,7 +26,7 @@ import { showAlert } from '../../utils/dialog';
 
 export const SupplierListScreen: React.FC = () => {
   const navigation = useNavigation<any>();
-  const { business, language } = useApp();
+  const { business, language, isAuthenticated, guardAction } = useApp();
 
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [loading, setLoading] = useState(true);
@@ -100,6 +100,7 @@ export const SupplierListScreen: React.FC = () => {
   };
 
   const handleSaveSupplier = async () => {
+    if (!isAuthenticated) { guardAction(() => handleSaveSupplier()); return; }
     if (!business) return;
     if (!name.trim()) {
       showAlert(language === 'hi' ? 'त्रुटि' : 'Error', language === 'hi' ? 'कृपया सप्लायर / फर्म का नाम दर्ज करें।' : 'Please enter supplier name.', undefined, 'danger');
@@ -164,6 +165,7 @@ export const SupplierListScreen: React.FC = () => {
   };
 
   const handleSavePayment = async () => {
+    if (!isAuthenticated) { guardAction(() => handleSavePayment()); return; }
     if (!business || !paySupplier) return;
     const num = parseFloat(payAmount);
     if (isNaN(num) || num <= 0) {
