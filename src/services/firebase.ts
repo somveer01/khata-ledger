@@ -2,9 +2,6 @@ import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
 import { getAuth, Auth } from 'firebase/auth';
 import { 
   getFirestore, 
-  initializeFirestore, 
-  persistentLocalCache, 
-  persistentMultipleTabManager,
   Firestore 
 } from 'firebase/firestore';
 
@@ -29,15 +26,7 @@ let db: Firestore;
 try {
   if (getApps().length === 0) {
     app = initializeApp(firebaseConfig);
-    try {
-      db = initializeFirestore(app, {
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
-      });
-    } catch {
-      db = getFirestore(app);
-    }
+    db = getFirestore(app);
   } else {
     app = getApp();
     db = getFirestore(app);
