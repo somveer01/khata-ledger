@@ -164,6 +164,7 @@ export const SettingsScreen: React.FC = () => {
       const details = [
         `शॉप ID: ${report.businessId}`,
         `Firebase Auth: ${report.authEmail || '❌ लॉगिन नहीं (Auth Null)'}`,
+        `लोकल ग्राहक: ${report.localCustCount} | Firestore: ${report.remoteCustCount}`,
         `लोकल लेन-देन: ${report.localTxCount} | Firestore: ${report.remoteTxCount}`,
         `नए सिंक हुए: ${report.syncedTxCount} | फेल: ${report.failedTxCount}`,
         report.lastError ? `⚠️ एरर: ${report.lastError}` : '',
@@ -1051,7 +1052,7 @@ export const SettingsScreen: React.FC = () => {
           <View style={styles.appVersionRow}>
             <View>
               <Text style={styles.appVersionLabel}>{t('appVersion', language)}</Text>
-              <Text style={styles.appVersionValue}>v1.0.0</Text>
+              <Text style={styles.appVersionValue}>v1.0.0 (v8)</Text>
             </View>
             <Badge
               label={t('appUpToDateStatus', language)}

@@ -925,6 +925,8 @@ export const DataRepository = {
   ): Promise<{
     businessId: string;
     authEmail: string | null;
+    localCustCount: number;
+    remoteCustCount: number;
     localTxCount: number;
     remoteTxCount: number;
     unsyncedTxCount: number;
@@ -935,6 +937,8 @@ export const DataRepository = {
     const report = {
       businessId,
       authEmail: auth?.currentUser?.email || null,
+      localCustCount: 0,
+      remoteCustCount: 0,
       localTxCount: 0,
       remoteTxCount: 0,
       unsyncedTxCount: 0,
@@ -968,7 +972,7 @@ export const DataRepository = {
       Promise.race([
         promise,
         new Promise<T>((_, reject) =>
-          setTimeout(() => reject(new Error(`${label} टाइमआउट (${ms / 1000}s) — सर्वर से जवाब मिलने में समय लगा।`)), ms)
+          setTimeout(() => reject(new Error(`⚠️ ${label} टाइमआउट (${ms / 1000}s) — संभवतः Firebase Daily Quota पूरा है या सर्वर धीमा है। डेटा IndexedDB में सुरक्षित है।`)), ms)
         ),
       ]);
     try {
@@ -1056,7 +1060,9 @@ export const DataRepository = {
       }
 
       // 2. Sync Customers (lifecycle step 2 — never blocked by transaction failures)
+      report.localCustCount = localCusts.length;
       if (localCusts.length > 0 && custSnap) {
+        report.remoteCustCount = custSnap.size;
         emit(35, `ग्राहक सिंक हो रहे हैं (${localCusts.length})...`);
         const remoteCustMap = new Map<string, any>();
         custSnap.docs.forEach((d) => remoteCustMap.set(d.id, d.data()));
