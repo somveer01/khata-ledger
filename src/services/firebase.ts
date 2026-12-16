@@ -1,5 +1,11 @@
 import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
-import { getAuth, Auth } from 'firebase/auth';
+import {
+  getAuth,
+  initializeAuth,
+  indexedDBLocalPersistence,
+  browserLocalPersistence,
+  Auth,
+} from 'firebase/auth';
 import { 
   getFirestore, 
   initializeFirestore,
@@ -38,7 +44,13 @@ try {
     app = getApp();
     db = getFirestore(app);
   }
-  auth = getAuth(app);
+  try {
+    auth = initializeAuth(app, {
+      persistence: [indexedDBLocalPersistence, browserLocalPersistence],
+    });
+  } catch {
+    auth = getAuth(app);
+  }
 } catch (err) {
   console.log('[Firebase Init] Running in offline local adapter mode:', err);
 }

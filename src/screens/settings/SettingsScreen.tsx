@@ -54,6 +54,7 @@ export const SettingsScreen: React.FC = () => {
     user,
     isGuest,
     isAuthenticated,
+    hasFirebaseAuth,
     showAuthModal,
     logout,
     resetPassword,
@@ -886,6 +887,21 @@ export const SettingsScreen: React.FC = () => {
           </View>
           {isFirebaseActive && (
             <>
+              {user && !isGuest && !hasFirebaseAuth && (
+                <View style={{ marginTop: Spacing.sm, padding: 10, backgroundColor: '#FEF2F2', borderRadius: 8, borderWidth: 1, borderColor: '#FCA5A5' }}>
+                  <Text style={{ fontSize: 12, color: '#991B1B', fontWeight: '600', marginBottom: 6 }}>
+                    {language === 'hi'
+                      ? '⚠️ ऐप अपडेट/रीलोड के बाद Firebase लॉगिन सेशन रिफ्रेश नहीं हो पाया। सिंक करने के लिए कृपया एक बार दोबारा लॉगिन करें।'
+                      : '⚠️ Firebase auth session needs refresh after update. Please re-login once to sync.'}
+                  </Text>
+                  <Button
+                    title={language === 'hi' ? '🔑 दोबारा लॉगिन करें (Re-Login)' : '🔑 Re-Login Now'}
+                    onPress={() => showAuthModal('login')}
+                    variant="danger"
+                    size="sm"
+                  />
+                </View>
+              )}
               <Button
                 title={
                   syncingNow
@@ -1066,7 +1082,7 @@ export const SettingsScreen: React.FC = () => {
           <View style={styles.appVersionRow}>
             <View>
               <Text style={styles.appVersionLabel}>{t('appVersion', language)}</Text>
-              <Text style={styles.appVersionValue}>v1.0.0 (v12)</Text>
+              <Text style={styles.appVersionValue}>v1.0.0 (v13)</Text>
             </View>
             <Badge
               label={t('appUpToDateStatus', language)}
