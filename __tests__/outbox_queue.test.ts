@@ -1,4 +1,5 @@
 import { StorageService } from '../src/services/storage';
+import { isDemoRecordId } from '../src/services/db';
 
 describe('Outbox Sync Queue (Google Keep Style)', () => {
   const bizId = 'biz_outbox_test';
@@ -44,5 +45,17 @@ describe('Outbox Sync Queue (Google Keep Style)', () => {
 
     await StorageService.removeOutboxItems(bizId, ['transactions:tx_1']);
     expect(await StorageService.getPendingSyncCount(bizId)).toBe(0);
+  });
+
+  it('strictly identifies demo/seeded record IDs while allowing user-created IDs', () => {
+    expect(isDemoRecordId('prod_seed_1_123')).toBe(true);
+    expect(isDemoRecordId('tx_sn_1')).toBe(true);
+    expect(isDemoRecordId('cust_shivnandan')).toBe(true);
+    expect(isDemoRecordId('vil_sikandarpur')).toBe(true);
+
+    expect(isDemoRecordId('prod_1797354012104_52t6j')).toBe(false);
+    expect(isDemoRecordId('tx_1797354012104')).toBe(false);
+    expect(isDemoRecordId('cust_1797362282662')).toBe(false);
+    expect(isDemoRecordId('pur_1797362282662')).toBe(false);
   });
 });

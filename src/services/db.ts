@@ -283,6 +283,63 @@ async function commitBatchResilient(
   }
 }
 
+const DEMO_RECORD_IDS = new Set([
+  'vil_sikandarpur',
+  'vil_rampur',
+  'vil_mohanpur',
+  'cust_shivnandan',
+  'cust_manoj',
+  'cust_rajesh',
+]);
+
+export function isDemoRecordId(id?: string): boolean {
+  if (!id || typeof id !== 'string') return false;
+  return id.startsWith('prod_seed_') || id.startsWith('tx_sn_') || DEMO_RECORD_IDS.has(id);
+}
+
+async function syncMutationWithOutbox(
+  businessId: string,
+  rawItems: { col: string; id: string; op: 'upsert' | 'delete'; order: number; data?: Record<string, any> }[],
+  label = 'डेटा सिंक'
+): Promise<void> {
+  const items = rawItems.filter((i) => i && i.id && !isDemoRecordId(i.id));
+  if (!businessId || !items.length) return;
+  await StorageService.enqueueOutboxItems(businessId, items);
+
+  if (!isFirebaseConfigured() || !db || !auth?.currentUser) return;
+  const keys = items.map((i) => `${i.col}:${i.id}`);
+  const upserts = items.filter((i) => i.op === 'upsert' && i.data);
+  const deletes = items.filter((i) => i.op === 'delete');
+
+  Promise.resolve()
+    .then(async () => {
+      if (upserts.length > 0) {
+        await commitBatchResilient(
+          upserts.map((u) => ({ col: u.col, id: u.id, data: u.data! })),
+          label
+        );
+      }
+      for (const del of deletes) {
+        await deleteDoc(doc(db!, del.col, del.id));
+      }
+      await StorageService.removeOutboxItems(businessId, keys);
+      const nowIso = new Date().toISOString();
+      StorageService.setSyncStatus(businessId, {
+        lastSyncAt: nowIso,
+        lastAttemptAt: nowIso,
+        lastError: undefined,
+      }).catch(() => {});
+    })
+    .catch(async (err) => {
+      const msg = formatFirestoreError(err);
+      await StorageService.markOutboxFailed(businessId, keys, msg).catch(() => {});
+      StorageService.setSyncStatus(businessId, {
+        lastAttemptAt: new Date().toISOString(),
+        lastError: msg,
+      }).catch(() => {});
+    });
+}
+
 async function flushOutboxQueue(
   businessId: string
 ): Promise<{ flushed: number; failed: number; lastError?: string }> {
@@ -292,7 +349,15 @@ async function flushOutboxQueue(
   const queue = await StorageService.getOutboxQueue(businessId);
   if (!queue.length) return { flushed: 0, failed: 0 };
 
-  const sorted = [...queue].sort((a, b) => a.order - b.order);
+  // Strip any demo/seed items so they never leave local storage
+  const demoKeys = queue.filter((q) => isDemoRecordId(q.id)).map((q) => q.key);
+  if (demoKeys.length > 0) {
+    await StorageService.removeOutboxItems(businessId, demoKeys);
+  }
+  const realQueue = queue.filter((q) => !isDemoRecordId(q.id));
+  if (!realQueue.length) return { flushed: 0, failed: 0 };
+
+  const sorted = [...realQueue].sort((a, b) => a.order - b.order);
   const upserts = sorted.filter((q) => q.op === 'upsert' && q.data);
   const deletes = sorted.filter((q) => q.op === 'delete');
   let flushed = 0;
@@ -1286,7 +1351,7 @@ export const DataRepository = {
       if (localVillages.length > 0 && vSnap) {
         report.remoteVillageCount = vSnap.size;
         const remoteVIds = new Set(vSnap.docs.map((d) => d.id));
-        const unsyncedVillages = localVillages.filter((v) => !remoteVIds.has(v.id));
+        const unsyncedVillages = localVillages.filter((v) => !remoteVIds.has(v.id) && !isDemoRecordId(v.id));
         for (let i = 0; i < unsyncedVillages.length; i += 200) {
           const chunk = unsyncedVillages.slice(i, i + 200);
           try {
@@ -1310,6 +1375,7 @@ export const DataRepository = {
         const remoteCustMap = new Map<string, any>();
         custSnap.docs.forEach((d) => remoteCustMap.set(d.id, d.data()));
         const custsToPush = localCusts.filter((c) => {
+          if (isDemoRecordId(c.id)) return false;
           const remote = remoteCustMap.get(c.id);
           if (!remote) return true;
           const localTime = toMillisSafe(c.updatedAt);
@@ -1395,7 +1461,7 @@ export const DataRepository = {
         report.remoteTxCount = txSnap.size;
         const remoteIds = new Set(txSnap.docs.map((d) => d.id));
 
-        const unsynced = localTxs.filter((t) => !remoteIds.has(t.id));
+        const unsynced = localTxs.filter((t) => !remoteIds.has(t.id) && !isDemoRecordId(t.id));
         report.unsyncedTxCount = unsynced.length;
         if (unsynced.length > 0) {
           for (let i = 0; i < unsynced.length; i += 200) {
@@ -1492,7 +1558,7 @@ export const DataRepository = {
         const remoteMap = new Map<string, any>();
         rSnap.docs.forEach((d) => remoteMap.set(d.id, d.data()));
         const toPush = localItems.filter((item) => {
-          if (!item || !item.id || item.isSystemDefault) return false;
+          if (!item || !item.id || item.isSystemDefault || isDemoRecordId(item.id)) return false;
           const remote = remoteMap.get(item.id);
           if (!remote) return true;
           const localTime = toMillisSafe(item.updatedAt || item.createdAt);
@@ -2564,17 +2630,14 @@ export const DataRepository = {
     }
 
     await StorageService.saveUOMs(uom.businessId, list);
-
-    if (isFirebaseConfigured() && db) {
-      setDoc(
-        doc(db, 'businesses', uom.businessId),
-        cleanForFirestore({
-          uomMaster: list,
-          uomUpdatedAt: now,
-        }),
-        { merge: true }
-      ).catch((err) => console.warn('Firestore saveUOM error:', err));
-    }
+    await syncMutationWithOutbox(
+      uom.businessId,
+      [
+        { col: 'uoms', id: savedItem.id, op: 'upsert', order: 5, data: savedItem },
+        { col: 'businesses', id: uom.businessId, op: 'upsert', order: 0, data: { uomMaster: list, uomUpdatedAt: now } },
+      ],
+      'UOM सिंक'
+    );
 
     return { success: true, uom: savedItem };
   },
@@ -2588,17 +2651,14 @@ export const DataRepository = {
     }
     const filtered = list.filter((u) => u.id !== uomId);
     await StorageService.saveUOMs(businessId, filtered);
-
-    if (isFirebaseConfigured() && db) {
-      setDoc(
-        doc(db, 'businesses', businessId),
-        cleanForFirestore({
-          uomMaster: filtered,
-          uomUpdatedAt: new Date().toISOString(),
-        }),
-        { merge: true }
-      ).catch((err) => console.warn('Firestore deleteUOM error:', err));
-    }
+    await syncMutationWithOutbox(
+      businessId,
+      [
+        { col: 'uoms', id: uomId, op: 'delete', order: 5 },
+        { col: 'businesses', id: businessId, op: 'upsert', order: 0, data: { uomMaster: filtered, uomUpdatedAt: new Date().toISOString() } },
+      ],
+      'UOM डिलीट सिंक'
+    );
 
     return { success: true };
   },
@@ -2661,17 +2721,14 @@ export const DataRepository = {
     }
 
     await StorageService.saveUOMConversions(conv.businessId, list);
-
-    if (isFirebaseConfigured() && db) {
-      setDoc(
-        doc(db, 'businesses', conv.businessId),
-        cleanForFirestore({
-          uomConversions: list,
-          uomConversionsUpdatedAt: now,
-        }),
-        { merge: true }
-      ).catch((err) => console.warn('Firestore saveUOMConversion error:', err));
-    }
+    await syncMutationWithOutbox(
+      conv.businessId,
+      [
+        { col: 'uom_conversions', id: savedItem.id, op: 'upsert', order: 5, data: savedItem },
+        { col: 'businesses', id: conv.businessId, op: 'upsert', order: 0, data: { uomConversions: list, uomConversionsUpdatedAt: now } },
+      ],
+      'UOM कन्वर्जन सिंक'
+    );
 
     return { success: true, conversion: savedItem };
   },
@@ -2681,17 +2738,14 @@ export const DataRepository = {
     const list = await this.getUOMConversions(businessId);
     const filtered = list.filter((c) => c.id !== conversionId);
     await StorageService.saveUOMConversions(businessId, filtered);
-
-    if (isFirebaseConfigured() && db) {
-      setDoc(
-        doc(db, 'businesses', businessId),
-        cleanForFirestore({
-          uomConversions: filtered,
-          uomConversionsUpdatedAt: new Date().toISOString(),
-        }),
-        { merge: true }
-      ).catch((err) => console.warn('Firestore deleteUOMConversion error:', err));
-    }
+    await syncMutationWithOutbox(
+      businessId,
+      [
+        { col: 'uom_conversions', id: conversionId, op: 'delete', order: 5 },
+        { col: 'businesses', id: businessId, op: 'upsert', order: 0, data: { uomConversions: filtered, uomConversionsUpdatedAt: new Date().toISOString() } },
+      ],
+      'UOM कन्वर्जन डिलीट सिंक'
+    );
 
     return { success: true };
   },
@@ -2743,17 +2797,11 @@ export const DataRepository = {
       }
 
       await StorageService.saveSuppliers(supplier.businessId, list);
-
-      if (isFirebaseConfigured() && db) {
-        setDoc(
-          doc(db, 'suppliers', supplier.id),
-          cleanForFirestore({
-            ...savedItem,
-            updatedAt: serverTimestamp(),
-          }),
-          { merge: true }
-        ).catch((err) => console.warn('Firestore saveSupplier error:', err));
-      }
+      await syncMutationWithOutbox(
+        supplier.businessId,
+        [{ col: 'suppliers', id: supplier.id, op: 'upsert', order: 5, data: savedItem }],
+        'सप्लायर सिंक'
+      );
 
       return { success: true, supplier: savedItem };
     } catch (err: any) {
@@ -2767,10 +2815,11 @@ export const DataRepository = {
       const list = await StorageService.getSuppliers(businessId);
       const filtered = list.filter((s) => s.id !== supplierId);
       await StorageService.saveSuppliers(businessId, filtered);
-
-      if (isFirebaseConfigured() && db) {
-        deleteDoc(doc(db, 'suppliers', supplierId)).catch((err) => console.warn('Firestore deleteSupplier error:', err));
-      }
+      await syncMutationWithOutbox(
+        businessId,
+        [{ col: 'suppliers', id: supplierId, op: 'delete', order: 5 }],
+        'सप्लायर डिलीट सिंक'
+      );
 
       return { success: true };
     } catch (err: any) {
@@ -2894,23 +2943,24 @@ export const DataRepository = {
         await StorageService.saveSuppliers(purchase.businessId, suppliers);
       }
 
-      if (isFirebaseConfigured() && db) {
-        const firestoreData: any = { ...savedItem };
-        // Cloud Firestore documents must be strictly under 1,048,576 bytes.
-        // If billPhotoUri > 400KB, omit it from the remote Firestore doc to avoid Firebase document size errors
-        if (firestoreData.billPhotoUri && firestoreData.billPhotoUri.length > 500000) {
-          delete firestoreData.billPhotoUri;
-        }
-
-        setDoc(
-          doc(db, 'purchases', purchase.id),
-          cleanForFirestore({
-            ...firestoreData,
-            updatedAt: serverTimestamp(),
-          }),
-          { merge: true }
-        ).catch((err) => console.warn('Firestore savePurchase error:', err));
+      const firestoreData: any = { ...savedItem };
+      // Cloud Firestore documents must be strictly under 1,048,576 bytes.
+      // If billPhotoUri > 500KB, omit it from the remote Firestore doc to avoid Firebase document size errors
+      if (firestoreData.billPhotoUri && firestoreData.billPhotoUri.length > 500000) {
+        delete firestoreData.billPhotoUri;
       }
+      const purchaseOutbox: { col: string; id: string; op: 'upsert'; order: number; data: Record<string, any> }[] = [
+        { col: 'purchases', id: purchase.id, op: 'upsert', order: 5, data: firestoreData },
+      ];
+      if (purchase.supplierId) {
+        const sup = suppliers.find((s) => s.id === purchase.supplierId);
+        if (sup) purchaseOutbox.push({ col: 'suppliers', id: sup.id, op: 'upsert', order: 5, data: sup });
+      }
+      if (oldPurchase?.supplierId && oldPurchase.supplierId !== purchase.supplierId) {
+        const oldSup = suppliers.find((s) => s.id === oldPurchase.supplierId);
+        if (oldSup) purchaseOutbox.push({ col: 'suppliers', id: oldSup.id, op: 'upsert', order: 5, data: oldSup });
+      }
+      await syncMutationWithOutbox(purchase.businessId, purchaseOutbox, 'खरीद बिल सिंक');
 
       return { success: true, purchase: savedItem };
     } catch (err: any) {
@@ -2984,7 +3034,9 @@ export const DataRepository = {
       list.unshift(payment);
       await StorageService.saveSupplierPayments(payment.businessId, list);
 
-      // Reduce supplier due balance
+      const payOutbox: { col: string; id: string; op: 'upsert'; order: number; data: Record<string, any> }[] = [
+        { col: 'supplier_payments', id: payment.id, op: 'upsert', order: 5, data: payment },
+      ];
       const suppliers = await StorageService.getSuppliers(payment.businessId);
       const sIdx = suppliers.findIndex((s) => s.id === payment.supplierId);
       if (sIdx >= 0) {
@@ -2997,29 +3049,9 @@ export const DataRepository = {
         };
         suppliers[sIdx] = updatedSupplier;
         await StorageService.saveSuppliers(payment.businessId, suppliers);
-
-        if (isFirebaseConfigured() && db) {
-          setDoc(
-            doc(db, 'suppliers', sup.id),
-            cleanForFirestore({
-              ...updatedSupplier,
-              updatedAt: serverTimestamp(),
-            }),
-            { merge: true }
-          ).catch((err) => console.warn('Firestore update supplier payment error:', err));
-        }
+        payOutbox.push({ col: 'suppliers', id: sup.id, op: 'upsert', order: 5, data: updatedSupplier });
       }
-
-      if (isFirebaseConfigured() && db) {
-        setDoc(
-          doc(db, 'supplier_payments', payment.id),
-          cleanForFirestore({
-            ...payment,
-            createdAt: serverTimestamp(),
-          }),
-          { merge: true }
-        ).catch((err) => console.warn('Firestore saveSupplierPayment error:', err));
-      }
+      await syncMutationWithOutbox(payment.businessId, payOutbox, 'सप्लायर भुगतान सिंक');
 
       return { success: true, payment };
     } catch (err: any) {
@@ -3077,17 +3109,11 @@ export const DataRepository = {
       }
 
       await StorageService.saveStockAdjustments(adj.businessId, list);
-
-      if (isFirebaseConfigured() && db) {
-        setDoc(
-          doc(db, 'stock_adjustments', adj.id),
-          cleanForFirestore({
-            ...savedItem,
-            updatedAt: serverTimestamp(),
-          }),
-          { merge: true }
-        ).catch((err) => console.warn('Firestore saveStockAdjustment error:', err));
-      }
+      await syncMutationWithOutbox(
+        adj.businessId,
+        [{ col: 'stock_adjustments', id: adj.id, op: 'upsert', order: 5, data: savedItem }],
+        'स्टॉक एडजस्टमेंट सिंक'
+      );
 
       return { success: true, adjustment: savedItem };
     } catch (err: any) {
@@ -3104,12 +3130,11 @@ export const DataRepository = {
       const list = await StorageService.getStockAdjustments(businessId);
       const filtered = list.filter((a) => a.id !== adjustmentId);
       await StorageService.saveStockAdjustments(businessId, filtered);
-
-      if (isFirebaseConfigured() && db) {
-        deleteDoc(doc(db, 'stock_adjustments', adjustmentId)).catch((err) =>
-          console.warn('Firestore deleteStockAdjustment error:', err)
-        );
-      }
+      await syncMutationWithOutbox(
+        businessId,
+        [{ col: 'stock_adjustments', id: adjustmentId, op: 'delete', order: 5 }],
+        'स्टॉक एडजस्टमेंट डिलीट सिंक'
+      );
 
       return { success: true };
     } catch (err: any) {
@@ -3261,17 +3286,11 @@ export const DataRepository = {
         all.unshift(savedItem);
       }
       await StorageService.saveDailyExpenses(expense.businessId, all);
-
-      if (isFirebaseConfigured() && db) {
-        setDoc(
-          doc(db, 'daily_expenses', expense.id),
-          cleanForFirestore({
-            ...savedItem,
-            updatedAt: serverTimestamp(),
-          }),
-          { merge: true }
-        ).catch((err) => console.warn('Firestore saveDailyExpense error:', err));
-      }
+      await syncMutationWithOutbox(
+        expense.businessId,
+        [{ col: 'daily_expenses', id: expense.id, op: 'upsert', order: 5, data: savedItem }],
+        'दैनिक खर्च सिंक'
+      );
       return { success: true, expense: savedItem };
     } catch (err: any) {
       return { success: false, error: err.message };
@@ -3284,12 +3303,11 @@ export const DataRepository = {
       const all = await StorageService.getDailyExpenses(businessId);
       const filtered = all.filter((e) => e.id !== expenseId);
       await StorageService.saveDailyExpenses(businessId, filtered);
-
-      if (isFirebaseConfigured() && db) {
-        deleteDoc(doc(db, 'daily_expenses', expenseId)).catch((err) =>
-          console.warn('Firestore deleteDailyExpense error:', err)
-        );
-      }
+      await syncMutationWithOutbox(
+        businessId,
+        [{ col: 'daily_expenses', id: expenseId, op: 'delete', order: 5 }],
+        'दैनिक खर्च डिलीट सिंक'
+      );
       return { success: true };
     } catch (err: any) {
       return { success: false, error: err.message };
@@ -3344,17 +3362,11 @@ export const DataRepository = {
         list.unshift(savedItem);
       }
       await StorageService.saveDailyCashClosings(closing.businessId, list);
-
-      if (isFirebaseConfigured() && db) {
-        setDoc(
-          doc(db, 'daily_cash_closings', closing.id),
-          cleanForFirestore({
-            ...savedItem,
-            updatedAt: serverTimestamp(),
-          }),
-          { merge: true }
-        ).catch((err) => console.warn('Firestore saveDailyCashClosing error:', err));
-      }
+      await syncMutationWithOutbox(
+        closing.businessId,
+        [{ col: 'daily_cash_closings', id: closing.id, op: 'upsert', order: 5, data: savedItem }],
+        'गल्ला क्लोजिंग सिंक'
+      );
       return { success: true, closing: savedItem };
     } catch (err: any) {
       return { success: false, error: err.message };
