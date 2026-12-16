@@ -1012,8 +1012,17 @@ export const DataRepository = {
   ): Promise<{
     businessId: string;
     authEmail: string | null;
+    businessSynced: boolean;
+    localVillageCount: number;
+    remoteVillageCount: number;
+    syncedVillageCount: number;
     localCustCount: number;
     remoteCustCount: number;
+    syncedCustCount: number;
+    localProdCount: number;
+    remoteProdCount: number;
+    syncedProdCount: number;
+    localCategoryCount: number;
     localTxCount: number;
     remoteTxCount: number;
     unsyncedTxCount: number;
@@ -1039,8 +1048,17 @@ export const DataRepository = {
   ): Promise<{
     businessId: string;
     authEmail: string | null;
+    businessSynced: boolean;
+    localVillageCount: number;
+    remoteVillageCount: number;
+    syncedVillageCount: number;
     localCustCount: number;
     remoteCustCount: number;
+    syncedCustCount: number;
+    localProdCount: number;
+    remoteProdCount: number;
+    syncedProdCount: number;
+    localCategoryCount: number;
     localTxCount: number;
     remoteTxCount: number;
     unsyncedTxCount: number;
@@ -1052,8 +1070,17 @@ export const DataRepository = {
     const report = {
       businessId,
       authEmail: auth?.currentUser?.email || null,
+      businessSynced: false,
+      localVillageCount: 0,
+      remoteVillageCount: 0,
+      syncedVillageCount: 0,
       localCustCount: 0,
       remoteCustCount: 0,
+      syncedCustCount: 0,
+      localProdCount: 0,
+      remoteProdCount: 0,
+      syncedProdCount: 0,
+      localCategoryCount: 0,
       localTxCount: 0,
       remoteTxCount: 0,
       unsyncedTxCount: 0,
@@ -1177,9 +1204,12 @@ export const DataRepository = {
         );
         await StorageService.saveBusiness(localBiz);
       }
+      report.businessSynced = true;
 
       // 1. Sync Villages
+      report.localVillageCount = localVillages.length;
       if (localVillages.length > 0 && vSnap) {
+        report.remoteVillageCount = vSnap.size;
         const remoteVIds = new Set(vSnap.docs.map((d) => d.id));
         const unsyncedVillages = localVillages.filter((v) => !remoteVIds.has(v.id));
         for (let i = 0; i < unsyncedVillages.length; i += 200) {
@@ -1189,6 +1219,8 @@ export const DataRepository = {
               chunk.map((v) => ({ col: 'villages', id: v.id, data: v })),
               'गाँव बैच सिंक'
             );
+            report.syncedVillageCount += chunk.length;
+            report.remoteVillageCount += chunk.length;
           } catch (vErr: any) {
             addStepError('गाँव सिंक', vErr);
           }
@@ -1218,6 +1250,9 @@ export const DataRepository = {
               chunk.map((c) => ({ col: 'customers', id: c.id, data: c })),
               'ग्राहक बैच सिंक'
             );
+            const newCount = chunk.filter((c) => !remoteCustMap.has(c.id)).length;
+            report.syncedCustCount += chunk.length;
+            report.remoteCustCount += newCount;
           } catch (custErr: any) {
             addStepError('ग्राहक सिंक', custErr);
             console.warn('Sync customer batch error (continuing):', custErr);
@@ -1238,6 +1273,10 @@ export const DataRepository = {
           : [];
         const { merged: withCol } = mergeProductLists(localProducts, remoteColProducts);
         const { merged, hasLocalAdditionsOrUpdates } = mergeProductLists(withCol, remoteCatalog);
+
+        report.localProdCount = merged.length;
+        report.localCategoryCount = new Set(merged.map((p) => p.category).filter(Boolean)).size;
+        report.remoteProdCount = remoteColProducts.length;
 
         if (merged.length > 0) {
           await StorageService.saveProducts(businessId, merged);
@@ -1263,6 +1302,9 @@ export const DataRepository = {
                 chunk.map((p) => ({ col: 'products', id: p.id, data: p })),
                 'प्रोडक्ट बैच सिंक'
               );
+              const newCount = chunk.filter((p) => !remoteProdMap.has(p.id)).length;
+              report.syncedProdCount += chunk.length;
+              report.remoteProdCount += newCount;
             }
           }
         }
@@ -1296,6 +1338,7 @@ export const DataRepository = {
                 'ट्रांजैक्शन सिंक'
               );
               report.syncedTxCount += chunk.length;
+              report.remoteTxCount += chunk.length;
             } catch (batchErr: any) {
               const formattedErr = formatFirestoreError(batchErr);
               const isQuotaOrAuth =

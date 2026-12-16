@@ -160,22 +160,34 @@ export const SettingsScreen: React.FC = () => {
         ]),
         new Promise((resolve) => setTimeout(resolve, 10000)),
       ]);
-      setSyncProgress({ percent: 100, label: report.lastError ? 'सिंक में त्रुटि' : '100% सिंक पूर्ण!', failed: report.failedTxCount });
+      const hasMismatch =
+        !report.businessSynced ||
+        report.localVillageCount > report.remoteVillageCount ||
+        report.localCustCount > report.remoteCustCount ||
+        report.localProdCount > report.remoteProdCount ||
+        report.localTxCount > report.remoteTxCount;
+      const hasIssue = report.failedTxCount > 0 || !!report.lastError || hasMismatch;
+      setSyncProgress({ percent: 100, label: hasIssue ? 'सिंक में समस्या' : '100% सिंक पूर्ण!', failed: report.failedTxCount });
       const details = [
         `शॉप ID: ${report.businessId}`,
         `Firebase Auth: ${report.authEmail || '❌ लॉगिन नहीं (Auth Null)'}`,
-        `लोकल ग्राहक: ${report.localCustCount} | Firestore: ${report.remoteCustCount}`,
-        `लोकल लेन-देन: ${report.localTxCount} | Firestore: ${report.remoteTxCount}`,
-        `नए सिंक हुए: ${report.syncedTxCount} | फेल: ${report.failedTxCount}`,
+        `बिज़नेस प्रोफ़ाइल: ${report.businessSynced ? '✅ सिंक' : '❌ बाकी'}`,
+        `गाँव: लोकल ${report.localVillageCount} | Firestore ${report.remoteVillageCount} (नए: ${report.syncedVillageCount})`,
+        `ग्राहक: लोकल ${report.localCustCount} | Firestore ${report.remoteCustCount} (नए: ${report.syncedCustCount})`,
+        `प्रोडक्ट: लोकल ${report.localProdCount} | Firestore ${report.remoteProdCount} (नए: ${report.syncedProdCount}) | कैटेगरी: ${report.localCategoryCount}`,
+        `लेन-देन: लोकल ${report.localTxCount} | Firestore ${report.remoteTxCount} (नए: ${report.syncedTxCount} | फेल: ${report.failedTxCount})`,
         report.lastError ? `⚠️ एरर: ${report.lastError}` : '',
+        !report.lastError && hasMismatch
+          ? '⚠️ कुछ लोकल रिकॉर्ड Firestore पर कम हैं — कृपया इंटरनेट/कोटा जांचकर दोबारा सिंक करें।'
+          : '',
       ]
         .filter(Boolean)
         .join('\n');
       showAlert(
-        report.failedTxCount > 0 || report.lastError ? 'सिंक रिपोर्ट (समस्या मिली)' : 'सिंक सफल!',
+        hasIssue ? 'सिंक रिपोर्ट (समस्या मिली)' : 'सिंक सफल!',
         details,
         undefined,
-        report.failedTxCount > 0 || report.lastError ? 'danger' : 'success'
+        hasIssue ? 'danger' : 'success'
       );
     } catch (err: any) {
       showAlert(language === 'hi' ? 'त्रुटि' : 'Error', err?.message || 'Sync failed', undefined, 'danger');
@@ -1054,7 +1066,7 @@ export const SettingsScreen: React.FC = () => {
           <View style={styles.appVersionRow}>
             <View>
               <Text style={styles.appVersionLabel}>{t('appVersion', language)}</Text>
-              <Text style={styles.appVersionValue}>v1.0.0 (v11)</Text>
+              <Text style={styles.appVersionValue}>v1.0.0 (v12)</Text>
             </View>
             <Badge
               label={t('appUpToDateStatus', language)}
