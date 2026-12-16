@@ -1,4 +1,4 @@
-const CACHE_NAME = 'khata-ledger-cache-v10';
+const CACHE_NAME = 'khata-ledger-cache-v11';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

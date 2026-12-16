@@ -1054,7 +1054,7 @@ export const SettingsScreen: React.FC = () => {
           <View style={styles.appVersionRow}>
             <View>
               <Text style={styles.appVersionLabel}>{t('appVersion', language)}</Text>
-              <Text style={styles.appVersionValue}>v1.0.0 (v10)</Text>
+              <Text style={styles.appVersionValue}>v1.0.0 (v11)</Text>
             </View>
             <Badge
               label={t('appUpToDateStatus', language)}

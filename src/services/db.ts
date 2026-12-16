@@ -167,6 +167,94 @@ function markSyncFresh(key: string): void {
   lastRemoteSyncMap.set(key, Date.now());
 }
 
+// Mutex lock so auto-sync and manual sync never run concurrently for the same store
+const inFlightSyncMap = new Map<string, Promise<any>>();
+
+function toFirestoreRestValue(val: any): any {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return { integerValue: '0' };
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (val instanceof Date) return { timestampValue: val.toISOString() };
+  if (Array.isArray(val)) {
+    return {
+      arrayValue: {
+        values: val.filter((v) => v !== undefined).map(toFirestoreRestValue),
+      },
+    };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, any> = {};
+    for (const k of Object.keys(val)) {
+      const v = val[k];
+      if (v !== undefined) {
+        fields[k] = toFirestoreRestValue(v);
+      }
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+async function commitDocsViaRest(
+  items: { col: string; id: string; data: Record<string, any> }[]
+): Promise<void> {
+  if (!items.length) return;
+  const idToken = await auth?.currentUser?.getIdToken?.();
+  if (!idToken) {
+    throw { code: 'permission-denied', message: 'Firebase लॉगिन टोकन उपलब्ध नहीं है (कृपया दोबारा लॉगिन करें)।' };
+  }
+  const projectId = (db as any)?.app?.options?.projectId || 'khata-ledger-ebb57';
+  const writes = items.map(({ col, id, data }) => {
+    const cleaned = cleanForFirestore(data);
+    const fields: Record<string, any> = {};
+    for (const k of Object.keys(cleaned)) {
+      fields[k] = toFirestoreRestValue(cleaned[k]);
+    }
+    return {
+      update: {
+        name: `projects/${projectId}/databases/(default)/documents/${col}/${id}`,
+        fields,
+      },
+      updateMask: { fieldPaths: Object.keys(fields) },
+    };
+  });
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 10000) : null;
+  try {
+    const res = await fetch(
+      `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents:commit`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ writes }),
+        signal: controller?.signal,
+      }
+    );
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      const status = errJson?.error?.status || '';
+      const msg = errJson?.error?.message || `HTTP ${res.status}`;
+      if (res.status === 429 || status === 'RESOURCE_EXHAUSTED' || /quota/i.test(msg)) {
+        throw { code: 'resource-exhausted', message: `Quota exceeded (${msg})` };
+      }
+      if (res.status === 401 || res.status === 403 || status === 'PERMISSION_DENIED') {
+        throw { code: 'permission-denied', message: msg };
+      }
+      throw new Error(msg);
+    }
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export const DataRepository = {
   invalidateSyncCache(businessId: string): void {
     for (const key of Array.from(lastRemoteSyncMap.keys())) {
@@ -931,6 +1019,34 @@ export const DataRepository = {
     unsyncedTxCount: number;
     syncedTxCount: number;
     failedTxCount: number;
+    errors: string[];
+    lastError?: string;
+  }> {
+    const existingSync = inFlightSyncMap.get(businessId);
+    if (existingSync) {
+      return existingSync;
+    }
+    const syncPromise = this._runSyncLocalDataToFirestore(businessId, onProgress).finally(() => {
+      inFlightSyncMap.delete(businessId);
+    });
+    inFlightSyncMap.set(businessId, syncPromise);
+    return syncPromise;
+  },
+
+  async _runSyncLocalDataToFirestore(
+    businessId: string,
+    onProgress?: (info: { percent: number; label: string; completed: number; total: number; failed: number }) => void
+  ): Promise<{
+    businessId: string;
+    authEmail: string | null;
+    localCustCount: number;
+    remoteCustCount: number;
+    localTxCount: number;
+    remoteTxCount: number;
+    unsyncedTxCount: number;
+    syncedTxCount: number;
+    failedTxCount: number;
+    errors: string[];
     lastError?: string;
   }> {
     const report = {
@@ -943,7 +1059,15 @@ export const DataRepository = {
       unsyncedTxCount: 0,
       syncedTxCount: 0,
       failedTxCount: 0,
+      errors: [] as string[],
       lastError: undefined as string | undefined,
+    };
+    const addStepError = (stepLabel: string, err: any) => {
+      const msg = `${stepLabel}: ${formatFirestoreError(err)}`;
+      if (!report.errors.includes(msg)) {
+        report.errors.push(msg);
+      }
+      report.lastError = report.errors.join('\n');
     };
     const emit = (percent: number, label: string, completed = 0, total = 0) => {
       if (onProgress) {
@@ -974,6 +1098,30 @@ export const DataRepository = {
           setTimeout(() => reject(new Error(`⚠️ ${label} टाइमआउट (${ms / 1000}s) — संभवतः Firebase Daily Quota पूरा है या सर्वर धीमा है। डेटा IndexedDB में सुरक्षित है।`)), ms)
         ),
       ]);
+
+    const commitBatchResilient = async (
+      items: { col: string; id: string; data: Record<string, any> }[],
+      label: string
+    ): Promise<void> => {
+      if (!items.length || !db) return;
+      try {
+        const batch = writeBatch(db);
+        items.forEach(({ col, id, data }) => {
+          batch.set(
+            doc(db!, col, id),
+            cleanForFirestore({ ...data, serverTimestamp: serverTimestamp() }),
+            { merge: true }
+          );
+        });
+        await withTimeout(batch.commit(), 6000, label);
+      } catch (sdkErr: any) {
+        if (sdkErr?.code === 'resource-exhausted') {
+          throw sdkErr;
+        }
+        // Fallback to direct Firestore REST commit (bypasses jammed SDK write queue & returns exact HTTP error)
+        await commitDocsViaRest(items);
+      }
+    };
     try {
       emit(5, 'क्लाउड और लोकल डेटा जांचा जा रहा है...');
 
@@ -1023,17 +1171,8 @@ export const DataRepository = {
             updatedAt: new Date().toISOString(),
           };
         }
-        await withTimeout(
-          setDoc(
-            doc(db, 'businesses', businessId),
-            cleanForFirestore({
-              ...localBiz,
-              updatedAt: new Date().toISOString(),
-              serverTimestamp: serverTimestamp(),
-            }),
-            { merge: true }
-          ),
-          12000,
+        await commitBatchResilient(
+          [{ col: 'businesses', id: businessId, data: { ...localBiz, updatedAt: new Date().toISOString() } }],
           'दुकान प्रोफ़ाइल सिंक'
         );
         await StorageService.saveBusiness(localBiz);
@@ -1046,17 +1185,12 @@ export const DataRepository = {
         for (let i = 0; i < unsyncedVillages.length; i += 200) {
           const chunk = unsyncedVillages.slice(i, i + 200);
           try {
-            const batch = writeBatch(db);
-            chunk.forEach((v) => {
-              batch.set(
-                doc(db, 'villages', v.id),
-                cleanForFirestore({ ...v, serverTimestamp: serverTimestamp() }),
-                { merge: true }
-              );
-            });
-            await withTimeout(batch.commit(), 15000, 'गाँव बैच सिंक');
+            await commitBatchResilient(
+              chunk.map((v) => ({ col: 'villages', id: v.id, data: v })),
+              'गाँव बैच सिंक'
+            );
           } catch (vErr: any) {
-            report.lastError = formatFirestoreError(vErr);
+            addStepError('गाँव सिंक', vErr);
           }
         }
       }
@@ -1080,17 +1214,12 @@ export const DataRepository = {
         for (let i = 0; i < custsToPush.length; i += 200) {
           const chunk = custsToPush.slice(i, i + 200);
           try {
-            const batch = writeBatch(db);
-            chunk.forEach((c) => {
-              batch.set(
-                doc(db, 'customers', c.id),
-                cleanForFirestore({ ...c, serverTimestamp: serverTimestamp() }),
-                { merge: true }
-              );
-            });
-            await withTimeout(batch.commit(), 15000, 'ग्राहक बैच सिंक');
+            await commitBatchResilient(
+              chunk.map((c) => ({ col: 'customers', id: c.id, data: c })),
+              'ग्राहक बैच सिंक'
+            );
           } catch (custErr: any) {
-            report.lastError = formatFirestoreError(custErr);
+            addStepError('ग्राहक सिंक', custErr);
             console.warn('Sync customer batch error (continuing):', custErr);
           }
           emit(35 + ((i + chunk.length) / Math.max(1, custsToPush.length)) * 20, `ग्राहक सिंक (${i + chunk.length}/${custsToPush.length})...`);
@@ -1113,16 +1242,8 @@ export const DataRepository = {
         if (merged.length > 0) {
           await StorageService.saveProducts(businessId, merged);
           if (hasLocalAdditionsOrUpdates || hadSeed || remoteCatalog.length === 0) {
-            await withTimeout(
-              setDoc(
-                doc(db, 'businesses', businessId),
-                cleanForFirestore({
-                  productsCatalog: merged,
-                  productsUpdatedAt: new Date().toISOString(),
-                }),
-                { merge: true }
-              ),
-              15000,
+            await commitBatchResilient(
+              [{ col: 'businesses', id: businessId, data: { productsCatalog: merged, productsUpdatedAt: new Date().toISOString() } }],
               'प्रोडक्ट कैटलॉग सिंक'
             );
           }
@@ -1138,20 +1259,15 @@ export const DataRepository = {
             });
             for (let i = 0; i < prodsToPush.length; i += 200) {
               const chunk = prodsToPush.slice(i, i + 200);
-              const batch = writeBatch(db);
-              chunk.forEach((p) => {
-                batch.set(
-                  doc(db, 'products', p.id),
-                  cleanForFirestore({ ...p, serverTimestamp: serverTimestamp() }),
-                  { merge: true }
-                );
-              });
-              await withTimeout(batch.commit(), 15000, 'प्रोडक्ट बैच सिंक');
+              await commitBatchResilient(
+                chunk.map((p) => ({ col: 'products', id: p.id, data: p })),
+                'प्रोडक्ट बैच सिंक'
+              );
             }
           }
         }
       } catch (prodErr: any) {
-        report.lastError = formatFirestoreError(prodErr);
+        addStepError('प्रोडक्ट सिंक', prodErr);
         console.warn('Sync products error (continuing):', prodErr);
       }
 
@@ -1168,49 +1284,48 @@ export const DataRepository = {
           for (let i = 0; i < unsynced.length; i += 200) {
             const chunk = unsynced.slice(i, i + 200);
             try {
-              const batch = writeBatch(db);
-              chunk.forEach((tx) => {
-                batch.set(
-                  doc(db, 'transactions', tx.id),
-                  cleanForFirestore({
+              await commitBatchResilient(
+                chunk.map((tx) => ({
+                  col: 'transactions',
+                  id: tx.id,
+                  data: {
                     ...tx,
                     amountPaise: Math.round(Number(tx.amountPaise) || 0),
-                    serverTimestamp: serverTimestamp(),
-                  }),
-                  { merge: true }
-                );
-              });
-              await withTimeout(batch.commit(), 15000, 'ट्रांजैक्शन सिंक');
+                  },
+                })),
+                'ट्रांजैक्शन सिंक'
+              );
               report.syncedTxCount += chunk.length;
             } catch (batchErr: any) {
               const formattedErr = formatFirestoreError(batchErr);
-              const isQuotaOrTimeout =
+              const isQuotaOrAuth =
                 batchErr?.code === 'resource-exhausted' ||
+                batchErr?.code === 'permission-denied' ||
                 /टाइमआउट|quota/i.test(formattedErr);
-              if (isQuotaOrTimeout) {
+              if (isQuotaOrAuth) {
                 report.failedTxCount += unsynced.length - i;
-                report.lastError = formattedErr;
+                addStepError('ट्रांजैक्शन सिंक', batchErr);
                 break;
               }
               for (const tx of chunk) {
                 try {
-                  await withTimeout(
-                    setDoc(
-                      doc(db, 'transactions', tx.id),
-                      cleanForFirestore({
-                        ...tx,
-                        amountPaise: Math.round(Number(tx.amountPaise) || 0),
-                        serverTimestamp: serverTimestamp(),
-                      }),
-                      { merge: true }
-                    ),
-                    6000,
+                  await commitBatchResilient(
+                    [
+                      {
+                        col: 'transactions',
+                        id: tx.id,
+                        data: {
+                          ...tx,
+                          amountPaise: Math.round(Number(tx.amountPaise) || 0),
+                        },
+                      },
+                    ],
                     'ट्रांजैक्शन सिंक'
                   );
                   report.syncedTxCount++;
                 } catch (txErr: any) {
                   report.failedTxCount++;
-                  report.lastError = formatFirestoreError(txErr || batchErr);
+                  addStepError('ट्रांजैक्शन सिंक', txErr || batchErr);
                 }
               }
             }
@@ -1270,26 +1385,18 @@ export const DataRepository = {
         for (let i = 0; i < toPush.length; i += 200) {
           const chunk = toPush.slice(i, i + 200);
           try {
-            const batch = writeBatch(db);
-            chunk.forEach((item) => {
-              batch.set(
-                doc(db, spec.collectionName, item.id),
-                cleanForFirestore({
-                  ...item,
-                  serverTimestamp: serverTimestamp(),
-                }),
-                { merge: true }
-              );
-            });
-            await withTimeout(batch.commit(), 15000, `${spec.label} सिंक`);
+            await commitBatchResilient(
+              chunk.map((item) => ({ col: spec.collectionName, id: item.id, data: item })),
+              `${spec.label} सिंक`
+            );
           } catch (secErr: any) {
-            report.lastError = formatFirestoreError(secErr);
+            addStepError(spec.label, secErr);
             console.warn(`Sync ${spec.collectionName} error (continuing):`, secErr);
           }
         }
       }
     } catch (err: any) {
-      report.lastError = formatFirestoreError(err);
+      addStepError('सामान्य सिंक', err);
       console.warn('syncLocalDataToFirestore error:', err);
     }
     const nowIso = new Date().toISOString();
