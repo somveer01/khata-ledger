@@ -1,6 +1,18 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Business, Village, Customer, Transaction, AppUser, Product, UnitOfMeasurement, UnitConversion, Supplier, SupplierPayment, PurchaseInvoice, StockAdjustment, DailyExpenseItem, DailyCashClosing } from '../types';
 
+export interface OutboxItem {
+  key: string; // `${col}:${id}`
+  col: string;
+  id: string;
+  op: 'upsert' | 'delete';
+  order: number; // 0=businesses, 1=villages, 2=customers, 3=products, 4=transactions, 5=secondary
+  data?: Record<string, any>;
+  queuedAt: string;
+  attempts: number;
+  lastError?: string;
+}
+
 const STORAGE_KEYS = {
   CURRENT_BUSINESS: '@khata_book_current_business',
   ALL_BUSINESSES: '@khata_book_all_businesses',
@@ -614,11 +626,85 @@ export const StorageService = {
     await safeSetItem(key, JSON.stringify(closings));
   },
 
-  // Pending Sync
+  // Pending Sync (True Outbox Queue)
+  async getOutboxQueue(businessId: string): Promise<OutboxItem[]> {
+    const key = `${STORAGE_KEYS.PENDING_SYNC}_${businessId}`;
+    if (memoryCache.has(key)) {
+      return [...memoryCache.get(key)];
+    }
+    const raw = await safeGetItem(key);
+    try {
+      const list = raw ? (JSON.parse(raw) as OutboxItem[]) : [];
+      const valid = Array.isArray(list) ? list : [];
+      memoryCache.set(key, valid);
+      return [...valid];
+    } catch {
+      return [];
+    }
+  },
+
+  async saveOutboxQueue(businessId: string, queue: OutboxItem[]): Promise<void> {
+    const key = `${STORAGE_KEYS.PENDING_SYNC}_${businessId}`;
+    memoryCache.set(key, [...queue]);
+    await safeSetItem(key, JSON.stringify(queue));
+  },
+
+  async enqueueOutboxItems(
+    businessId: string,
+    items: Omit<OutboxItem, 'key' | 'queuedAt' | 'attempts'>[]
+  ): Promise<OutboxItem[]> {
+    if (!businessId || !items.length) return this.getOutboxQueue(businessId);
+    const queue = await this.getOutboxQueue(businessId);
+    const map = new Map<string, OutboxItem>();
+    queue.forEach((item) => {
+      if (item && item.key) map.set(item.key, item);
+    });
+    const now = new Date().toISOString();
+    items.forEach((item) => {
+      const key = `${item.col}:${item.id}`;
+      const existing = map.get(key);
+      map.set(key, {
+        key,
+        col: item.col,
+        id: item.id,
+        op: item.op,
+        order: item.order,
+        data: item.data,
+        queuedAt: existing?.queuedAt || now,
+        attempts: existing?.attempts || 0,
+        lastError: existing?.lastError,
+      });
+    });
+    const next = Array.from(map.values()).sort((a, b) => a.order - b.order);
+    await this.saveOutboxQueue(businessId, next);
+    return next;
+  },
+
+  async removeOutboxItems(businessId: string, keys: string[]): Promise<void> {
+    if (!businessId || !keys.length) return;
+    const removeSet = new Set(keys);
+    const queue = await this.getOutboxQueue(businessId);
+    const next = queue.filter((item) => !removeSet.has(item.key));
+    if (next.length !== queue.length) {
+      await this.saveOutboxQueue(businessId, next);
+    }
+  },
+
+  async markOutboxFailed(businessId: string, keys: string[], errorMsg: string): Promise<void> {
+    if (!businessId || !keys.length) return;
+    const failSet = new Set(keys);
+    const queue = await this.getOutboxQueue(businessId);
+    const next = queue.map((item) =>
+      failSet.has(item.key)
+        ? { ...item, attempts: (item.attempts || 0) + 1, lastError: errorMsg }
+        : item
+    );
+    await this.saveOutboxQueue(businessId, next);
+  },
+
   async getPendingSyncCount(businessId: string): Promise<number> {
-    const raw = await safeGetItem(`${STORAGE_KEYS.PENDING_SYNC}_${businessId}`);
-    const list = raw ? JSON.parse(raw) : [];
-    return list.length;
+    const queue = await this.getOutboxQueue(businessId);
+    return queue.length;
   },
 
   async getSyncStatus(businessId: string): Promise<{ lastSyncAt?: string; lastAttemptAt?: string; lastError?: string } | null> {

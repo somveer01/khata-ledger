@@ -49,6 +49,7 @@ export const SettingsScreen: React.FC = () => {
     updateBusiness,
     isFirebaseActive,
     syncStatus,
+    pendingSyncCount,
     seedDemoData,
     clearData,
     user,
@@ -906,6 +907,10 @@ export const SettingsScreen: React.FC = () => {
                 title={
                   syncingNow
                     ? `सिंक हो रहा है... ${syncProgress?.percent ?? 0}%`
+                    : pendingSyncCount > 0
+                    ? (language === 'hi'
+                        ? `☁️ बचा डेटा सिंक करें (${pendingSyncCount} बाकी)`
+                        : `☁️ Sync Pending Data (${pendingSyncCount} queued)`)
                     : (language === 'hi' ? '☁️ अभी क्लाउड सिंक करें (Sync Now)' : '☁️ Sync to Cloud Now')
                 }
                 onPress={handleSyncNow}
@@ -1082,7 +1087,7 @@ export const SettingsScreen: React.FC = () => {
           <View style={styles.appVersionRow}>
             <View>
               <Text style={styles.appVersionLabel}>{t('appVersion', language)}</Text>
-              <Text style={styles.appVersionValue}>v1.0.0 (v13)</Text>
+              <Text style={styles.appVersionValue}>v1.0.0 (v14)</Text>
             </View>
             <Badge
               label={t('appUpToDateStatus', language)}

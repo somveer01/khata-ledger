@@ -50,6 +50,7 @@ export const Header: React.FC<HeaderProps> = ({
     isFirebaseActive,
     hasFirebaseAuth,
     syncStatus,
+    pendingSyncCount,
     user,
     isAuthenticated,
     showAuthModal,
@@ -104,16 +105,24 @@ export const Header: React.FC<HeaderProps> = ({
       (!isOnline
         ? (language === 'hi' ? 'इंटरनेट बंद है (Offline)' : 'No internet connection')
         : '');
+    const queueText =
+      pendingSyncCount > 0
+        ? (language === 'hi'
+            ? `सिंक कतार (Queue): ${pendingSyncCount} रिकॉर्ड अपलोड बाकी`
+            : `Pending Outbox Queue: ${pendingSyncCount} item(s)`)
+        : '';
     const msg =
       language === 'hi'
         ? [
             `आखिरी सफल सिंक: ${lastTimeText}`,
-            reasonText ? `⚠️ कारण: ${reasonText}` : '✅ सभी डेटा क्लाउड से सिंक है।',
-          ].join('\n\n')
+            queueText,
+            reasonText ? `⚠️ कारण: ${reasonText}` : (pendingSyncCount === 0 ? '✅ सभी डेटा क्लाउड से सिंक है।' : ''),
+          ].filter(Boolean).join('\n\n')
         : [
             `Last Successful Sync: ${lastTimeText}`,
-            reasonText ? `⚠️ Reason: ${reasonText}` : '✅ All entries are synced to cloud.',
-          ].join('\n\n');
+            queueText,
+            reasonText ? `⚠️ Reason: ${reasonText}` : (pendingSyncCount === 0 ? '✅ All entries are synced to cloud.' : ''),
+          ].filter(Boolean).join('\n\n');
 
     showAlert(
       hasSyncError || !isOnline
@@ -219,7 +228,11 @@ export const Header: React.FC<HeaderProps> = ({
           <View style={[styles.dot, hasSyncError ? styles.dotRed : isLive ? styles.dotGreen : styles.dotAmber]} />
           <Text numberOfLines={1} style={styles.syncText}>
             {hasSyncError
-              ? (language === 'hi' ? '⚠️ सिंक रुका (देखें)' : '⚠️ Sync Issue')
+              ? (pendingSyncCount > 0
+                  ? (language === 'hi' ? `⚠️ ${pendingSyncCount} बाकी (देखें)` : `⚠️ ${pendingSyncCount} Pending`)
+                  : (language === 'hi' ? '⚠️ सिंक रुका (देखें)' : '⚠️ Sync Issue'))
+              : pendingSyncCount > 0
+              ? (language === 'hi' ? `🟡 ${pendingSyncCount} बाकी` : `🟡 ${pendingSyncCount} Queued`)
               : isLive
               ? (syncStatus?.lastSyncAt
                   ? `${language === 'hi' ? 'सिंक' : 'Live'} • ${formatShortTime(syncStatus.lastSyncAt)}`

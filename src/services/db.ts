@@ -255,6 +255,82 @@ async function commitDocsViaRest(
   }
 }
 
+async function commitBatchResilient(
+  items: { col: string; id: string; data: Record<string, any> }[],
+  label: string
+): Promise<void> {
+  if (!items.length || !db) return;
+  try {
+    const batch = writeBatch(db);
+    items.forEach(({ col, id, data }) => {
+      batch.set(
+        doc(db!, col, id),
+        cleanForFirestore({ ...data, serverTimestamp: serverTimestamp() }),
+        { merge: true }
+      );
+    });
+    await Promise.race([
+      batch.commit(),
+      new Promise<void>((_, reject) =>
+        setTimeout(() => reject(new Error(`⚠️ ${label} टाइमआउट (6s)`)), 6000)
+      ),
+    ]);
+  } catch (sdkErr: any) {
+    if (sdkErr?.code === 'resource-exhausted') {
+      throw sdkErr;
+    }
+    await commitDocsViaRest(items);
+  }
+}
+
+async function flushOutboxQueue(
+  businessId: string
+): Promise<{ flushed: number; failed: number; lastError?: string }> {
+  if (!isFirebaseConfigured() || !db || !auth?.currentUser) {
+    return { flushed: 0, failed: 0 };
+  }
+  const queue = await StorageService.getOutboxQueue(businessId);
+  if (!queue.length) return { flushed: 0, failed: 0 };
+
+  const sorted = [...queue].sort((a, b) => a.order - b.order);
+  const upserts = sorted.filter((q) => q.op === 'upsert' && q.data);
+  const deletes = sorted.filter((q) => q.op === 'delete');
+  let flushed = 0;
+  let failed = 0;
+  let lastError: string | undefined;
+
+  for (let i = 0; i < upserts.length; i += 200) {
+    const chunk = upserts.slice(i, i + 200);
+    const keys = chunk.map((c) => c.key);
+    try {
+      await commitBatchResilient(
+        chunk.map((c) => ({ col: c.col, id: c.id, data: c.data! })),
+        'सिंक कतार (Outbox)'
+      );
+      await StorageService.removeOutboxItems(businessId, keys);
+      flushed += chunk.length;
+    } catch (err: any) {
+      lastError = formatFirestoreError(err);
+      await StorageService.markOutboxFailed(businessId, keys, lastError);
+      failed += chunk.length;
+    }
+  }
+
+  for (const del of deletes) {
+    try {
+      await deleteDoc(doc(db, del.col, del.id));
+      await StorageService.removeOutboxItems(businessId, [del.key]);
+      flushed++;
+    } catch (err: any) {
+      lastError = formatFirestoreError(err);
+      await StorageService.markOutboxFailed(businessId, [del.key], lastError);
+      failed++;
+    }
+  }
+
+  return { flushed, failed, lastError };
+}
+
 export const DataRepository = {
   invalidateSyncCache(businessId: string): void {
     for (const key of Array.from(lastRemoteSyncMap.keys())) {
@@ -574,6 +650,10 @@ export const DataRepository = {
 
   async saveBusiness(business: Business): Promise<void> {
     await StorageService.saveBusiness(business);
+    const bizPayload = { ...business, updatedAt: new Date().toISOString() };
+    await StorageService.enqueueOutboxItems(business.id, [
+      { col: 'businesses', id: business.id, op: 'upsert', order: 0, data: bizPayload },
+    ]);
     if (isFirebaseConfigured() && db) {
       if (auth && typeof (auth as any).authStateReady === 'function') {
         await Promise.race([
@@ -589,19 +669,11 @@ export const DataRepository = {
         return;
       }
       try {
-        const writePromise = setDoc(
-          doc(db, 'businesses', business.id),
-          cleanForFirestore({
-            ...business,
-            updatedAt: new Date().toISOString(),
-            serverTimestamp: serverTimestamp(),
-          }),
-          { merge: true }
+        await commitBatchResilient(
+          [{ col: 'businesses', id: business.id, data: bizPayload }],
+          'दुकान प्रोफ़ाइल'
         );
-        await Promise.race([
-          writePromise,
-          new Promise((resolve) => setTimeout(resolve, 4000)),
-        ]);
+        await StorageService.removeOutboxItems(business.id, [`businesses:${business.id}`]);
       } catch (err: any) {
         await StorageService.setSyncStatus(business.id, {
           lastAttemptAt: new Date().toISOString(),
@@ -695,18 +767,19 @@ export const DataRepository = {
     }
 
     await StorageService.saveVillages(village.businessId, villages);
+    await StorageService.enqueueOutboxItems(village.businessId, [
+      { col: 'villages', id: village.id, op: 'upsert', order: 1, data: village },
+    ]);
 
-    if (isFirebaseConfigured() && db) {
-      try {
-        setDoc(doc(db, 'villages', village.id), cleanForFirestore({
-          ...village,
-          serverTimestamp: serverTimestamp(),
-        })).catch((err) => {
-          console.warn('Firestore saveVillage error:', err);
+    if (isFirebaseConfigured() && db && auth?.currentUser) {
+      setDoc(doc(db, 'villages', village.id), cleanForFirestore({
+        ...village,
+        serverTimestamp: serverTimestamp(),
+      }))
+        .then(() => StorageService.removeOutboxItems(village.businessId, [`villages:${village.id}`]))
+        .catch((err) => {
+          console.warn('Firestore saveVillage error (queued in outbox):', err);
         });
-      } catch (err) {
-        console.warn('Firestore saveVillage error:', err);
-      }
     }
 
     return { success: true };
@@ -956,24 +1029,20 @@ export const DataRepository = {
     }
 
     await StorageService.saveCustomers(customer.businessId, customers);
+    await StorageService.enqueueOutboxItems(customer.businessId, [
+      { col: 'customers', id: customer.id, op: 'upsert', order: 2, data: updatedCustomer },
+    ]);
     this.invalidateSyncCache(customer.businessId);
 
     if (isFirebaseConfigured() && db && auth?.currentUser) {
       try {
-        const writePromise = setDoc(
-          doc(db, 'customers', customer.id),
-          cleanForFirestore({
-            ...updatedCustomer,
-            serverTimestamp: serverTimestamp(),
-          }),
-          { merge: true }
+        await commitBatchResilient(
+          [{ col: 'customers', id: customer.id, data: updatedCustomer }],
+          'ग्राहक सेव'
         );
-        await Promise.race([
-          writePromise,
-          new Promise((resolve) => setTimeout(resolve, 4000)),
-        ]);
+        await StorageService.removeOutboxItems(customer.businessId, [`customers:${customer.id}`]);
       } catch (err) {
-        console.warn('Firestore saveCustomer error:', err);
+        console.warn('Firestore saveCustomer error (queued in outbox):', err);
       }
     }
 
@@ -1150,6 +1219,12 @@ export const DataRepository = {
       }
     };
     try {
+      emit(3, 'सिंक कतार (Outbox) जांची जा रही है...');
+      const outboxRes = await flushOutboxQueue(businessId);
+      if (outboxRes.lastError && outboxRes.failed > 0) {
+        addStepError('सिंक कतार (Outbox)', outboxRes.lastError);
+      }
+
       emit(5, 'क्लाउड और लोकल डेटा जांचा जा रहा है...');
 
       // Read all local IndexedDB collections and server snapshots in parallel (1 round-trip instead of 5!)
@@ -1619,9 +1694,23 @@ export const DataRepository = {
     }
 
     // Persist locally once for the whole batch (local is primary — keep sync cache fresh for 0ms next screen)
+    const outboxKeysForBatch: string[] = [];
     if (touchedCustomerIds.size > 0) {
       await StorageService.saveTransactions(businessId, transactions);
       await StorageService.saveCustomers(businessId, customers);
+      const outboxEntries: { col: string; id: string; op: 'upsert'; order: number; data: Record<string, any> }[] = [];
+      for (const ftx of finalizedList) {
+        outboxEntries.push({ col: 'transactions', id: ftx.id, op: 'upsert', order: 4, data: ftx });
+        outboxKeysForBatch.push(`transactions:${ftx.id}`);
+      }
+      for (const custId of touchedCustomerIds) {
+        const cust = customers.find((c) => c.id === custId);
+        if (cust) {
+          outboxEntries.push({ col: 'customers', id: cust.id, op: 'upsert', order: 2, data: cust });
+          outboxKeysForBatch.push(`customers:${cust.id}`);
+        }
+      }
+      await StorageService.enqueueOutboxItems(businessId, outboxEntries);
       markSyncFresh(`customers_${businessId}`);
       markSyncFresh(`tx_${businessId}`);
       for (const custId of touchedCustomerIds) {
@@ -1670,6 +1759,9 @@ export const DataRepository = {
           batch
             .commit()
             .then(() => {
+              if (outboxKeysForBatch.length > 0) {
+                StorageService.removeOutboxItems(businessId, outboxKeysForBatch).catch(() => {});
+              }
               const nowIso = new Date().toISOString();
               StorageService.setSyncStatus(businessId, {
                 lastSyncAt: nowIso,
@@ -2288,18 +2380,22 @@ export const DataRepository = {
     }
 
     await StorageService.saveProducts(product.businessId, products);
+    const catalogPayload = { productsCatalog: products, productsUpdatedAt: new Date().toISOString() };
+    await StorageService.enqueueOutboxItems(product.businessId, [
+      { col: 'businesses', id: product.businessId, op: 'upsert', order: 0, data: catalogPayload },
+      { col: 'products', id: product.id, op: 'upsert', order: 3, data: product },
+    ]);
 
-    if (isFirebaseConfigured() && db) {
+    if (isFirebaseConfigured() && db && auth?.currentUser) {
       try {
         // 1. Update businesses/{businessId} doc (ALWAYS PERMITTED by cloud rules)
         setDoc(
           doc(db, 'businesses', product.businessId),
-          cleanForFirestore({
-            productsCatalog: products,
-            productsUpdatedAt: new Date().toISOString(),
-          }),
+          cleanForFirestore(catalogPayload),
           { merge: true }
-        ).catch((err) => console.warn('Firestore saveProduct to business doc error:', err));
+        )
+          .then(() => StorageService.removeOutboxItems(product.businessId, [`businesses:${product.businessId}`]))
+          .catch((err) => console.warn('Firestore saveProduct to business doc error:', err));
 
         // 2. Also update standalone products collection
         setDoc(
@@ -2308,9 +2404,11 @@ export const DataRepository = {
             ...product,
             serverTimestamp: serverTimestamp(),
           })
-        ).catch((err) => console.warn('Firestore saveProduct error:', err));
+        )
+          .then(() => StorageService.removeOutboxItems(product.businessId, [`products:${product.id}`]))
+          .catch((err) => console.warn('Firestore saveProduct error:', err));
       } catch (err) {
-        console.warn('Firestore saveProduct sync error:', err);
+        console.warn('Firestore saveProduct sync error (queued in outbox):', err);
       }
     }
 

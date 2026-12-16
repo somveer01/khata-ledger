@@ -288,9 +288,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
   useEffect(() => {
     if (!business?.id) {
       setSyncStatus(null);
+      setPendingSyncCount(0);
       return;
     }
     StorageService.getSyncStatus(business.id).then(setSyncStatus).catch(() => {});
+    StorageService.getPendingSyncCount(business.id).then(setPendingSyncCount).catch(() => {});
   }, [business?.id, dataVersion]);
 
   const seedDemoData = async () => {
