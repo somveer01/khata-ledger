@@ -28,7 +28,6 @@ import {
   getCounterCustomerId,
   isCounterCustomerId 
 } from '../utils/tenant';
-import { PRELOADED_TYCOON_PRODUCTS } from '../data/preloadedProducts';
 import { SYSTEM_DEFAULT_UOMS, SYSTEM_DEFAULT_CONVERSIONS } from '../data/defaultUOMs';
 
 /**
@@ -992,13 +991,16 @@ export const DataRepository = {
         await StorageService.saveProducts(businessId, sanitizedLocal);
       }
 
-      const [preBizSnap, vSnap, custSnap, txSnap] = await Promise.all([
+      const [preBizSnap, vSnap, custSnap, prodSnap, txSnap] = await Promise.all([
         withTimeout(getDocFromServer(doc(db, 'businesses', businessId)), 12000, 'दुकान प्रोफ़ाइल जांच'),
         localVillages.length > 0
           ? withTimeout(getDocsFromServer(query(collection(db, 'villages'), where('businessId', '==', businessId))), 12000, 'गाँव लोड')
           : Promise.resolve(null),
         localCusts.length > 0
           ? withTimeout(getDocsFromServer(query(collection(db, 'customers'), where('businessId', '==', businessId))), 12000, 'ग्राहक लोड')
+          : Promise.resolve(null),
+        localProducts.length > 0
+          ? withTimeout(getDocsFromServer(query(collection(db, 'products'), where('businessId', '==', businessId))), 12000, 'प्रोडक्ट लोड').catch(() => null)
           : Promise.resolve(null),
         localTxs.length > 0
           ? withTimeout(getDocsFromServer(query(collection(db, 'transactions'), where('businessId', '==', businessId))), 12000, 'लेन-देन लोड')
@@ -1097,29 +1099,56 @@ export const DataRepository = {
 
       emit(55, 'प्रोडक्ट व रेट मास्टर सिंक...');
 
-      // 3. Sync Products (reusing preBizSnap — no duplicate getDocFromServer call)
+      // 3. Sync User-Created Products to both businesses/{id}.productsCatalog AND standalone products collection
       try {
         const remoteCatalog = preBizSnap.exists() && Array.isArray(preBizSnap.data()?.productsCatalog)
           ? sanitizeProductList(preBizSnap.data()!.productsCatalog as Product[]).cleaned
           : [];
-        const { merged, hasLocalAdditionsOrUpdates } = mergeProductLists(localProducts, remoteCatalog);
+        const remoteColProducts = prodSnap
+          ? sanitizeProductList(prodSnap.docs.map((d) => d.data() as Product)).cleaned
+          : [];
+        const { merged: withCol } = mergeProductLists(localProducts, remoteColProducts);
+        const { merged, hasLocalAdditionsOrUpdates } = mergeProductLists(withCol, remoteCatalog);
 
-        if (merged.length > 0 && (hasLocalAdditionsOrUpdates || hadSeed || remoteCatalog.length === 0)) {
+        if (merged.length > 0) {
           await StorageService.saveProducts(businessId, merged);
-          await withTimeout(
-            setDoc(
-              doc(db, 'businesses', businessId),
-              cleanForFirestore({
-                productsCatalog: merged,
-                productsUpdatedAt: new Date().toISOString(),
-              }),
-              { merge: true }
-            ),
-            15000,
-            'प्रोडक्ट कैटलॉग सिंक'
-          );
-        } else if (merged.length > 0) {
-          await StorageService.saveProducts(businessId, merged);
+          if (hasLocalAdditionsOrUpdates || hadSeed || remoteCatalog.length === 0) {
+            await withTimeout(
+              setDoc(
+                doc(db, 'businesses', businessId),
+                cleanForFirestore({
+                  productsCatalog: merged,
+                  productsUpdatedAt: new Date().toISOString(),
+                }),
+                { merge: true }
+              ),
+              15000,
+              'प्रोडक्ट कैटलॉग सिंक'
+            );
+          }
+
+          // Also sync custom products to standalone `products` collection (only missing or newer)
+          if (prodSnap) {
+            const remoteProdMap = new Map<string, any>();
+            prodSnap.docs.forEach((d) => remoteProdMap.set(d.id, d.data()));
+            const prodsToPush = merged.filter((p) => {
+              const remote = remoteProdMap.get(p.id);
+              if (!remote) return true;
+              return toMillisSafe(p.updatedAt || p.createdAt) > toMillisSafe(remote.updatedAt || remote.createdAt) + 2000;
+            });
+            for (let i = 0; i < prodsToPush.length; i += 200) {
+              const chunk = prodsToPush.slice(i, i + 200);
+              const batch = writeBatch(db);
+              chunk.forEach((p) => {
+                batch.set(
+                  doc(db, 'products', p.id),
+                  cleanForFirestore({ ...p, serverTimestamp: serverTimestamp() }),
+                  { merge: true }
+                );
+              });
+              await withTimeout(batch.commit(), 15000, 'प्रोडक्ट बैच सिंक');
+            }
+          }
         }
       } catch (prodErr: any) {
         report.lastError = formatFirestoreError(prodErr);
@@ -2066,41 +2095,6 @@ export const DataRepository = {
 
     // Return strictly what the business has (or empty array [] if none) - NEVER auto-seed!
     return [...localProducts];
-  },
-
-  async seedPreloadedProducts(businessId: string): Promise<Product[]> {
-    const now = new Date().toISOString();
-    const seeded: Product[] = PRELOADED_TYCOON_PRODUCTS.map((p, idx) => ({
-      ...p,
-      id: `prod_seed_${idx + 1}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      businessId,
-      createdAt: now,
-      updatedAt: now,
-    }));
-
-    await StorageService.saveProducts(businessId, seeded);
-
-    // Sync to Firestore in background
-    if (isFirebaseConfigured() && db) {
-      // 1. Save to business doc (ALWAYS PERMITTED)
-      setDoc(
-        doc(db, 'businesses', businessId),
-        cleanForFirestore({
-          productsCatalog: seeded,
-          productsUpdatedAt: now,
-        }),
-        { merge: true }
-      ).catch(() => {});
-
-      // 2. Also try individual product docs
-      Promise.all(
-        seeded.map((p) =>
-          setDoc(doc(db, 'products', p.id), cleanForFirestore({ ...p, serverTimestamp: serverTimestamp() }), { merge: true }).catch(() => {})
-        )
-      ).catch(() => {});
-    }
-
-    return seeded;
   },
 
   async saveProduct(product: Product): Promise<{ success: boolean; error?: string }> {
