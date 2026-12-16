@@ -403,7 +403,7 @@ export const SettingsScreen: React.FC = () => {
   const isViewingOtherStore = !!user?.email && !!business?.id && business.id !== getBusinessIdFromEmail(user.email);
 
   const handleSeedReferenceData = () => {
-    if (isViewingOtherStore) {
+    if (!isSuperAdmin || isViewingOtherStore) {
       showAlert(
         t('error', language),
         language === 'hi'
@@ -1016,14 +1016,16 @@ export const SettingsScreen: React.FC = () => {
           ) : (
             <>
 
-          <Button
-            title={t('seedSampleData', language)}
-            onPress={handleSeedReferenceData}
-            variant="outline"
-            size="md"
-            icon={<Ionicons name="book-outline" size={18} color={Colors.primary} />}
-            style={{ marginBottom: Spacing.md }}
-          />
+          {isSuperAdmin && (
+            <Button
+              title={t('seedSampleData', language)}
+              onPress={handleSeedReferenceData}
+              variant="outline"
+              size="md"
+              icon={<Ionicons name="book-outline" size={18} color={Colors.primary} />}
+              style={{ marginBottom: Spacing.md }}
+            />
+          )}
 
           <Button
             title={t('clearAllData', language)}
@@ -1052,7 +1054,7 @@ export const SettingsScreen: React.FC = () => {
           <View style={styles.appVersionRow}>
             <View>
               <Text style={styles.appVersionLabel}>{t('appVersion', language)}</Text>
-              <Text style={styles.appVersionValue}>v1.0.0 (v9)</Text>
+              <Text style={styles.appVersionValue}>v1.0.0 (v10)</Text>
             </View>
             <Badge
               label={t('appUpToDateStatus', language)}

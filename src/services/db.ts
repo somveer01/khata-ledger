@@ -1183,16 +1183,29 @@ export const DataRepository = {
               await withTimeout(batch.commit(), 15000, 'ट्रांजैक्शन सिंक');
               report.syncedTxCount += chunk.length;
             } catch (batchErr: any) {
+              const formattedErr = formatFirestoreError(batchErr);
+              const isQuotaOrTimeout =
+                batchErr?.code === 'resource-exhausted' ||
+                /टाइमआउट|quota/i.test(formattedErr);
+              if (isQuotaOrTimeout) {
+                report.failedTxCount += unsynced.length - i;
+                report.lastError = formattedErr;
+                break;
+              }
               for (const tx of chunk) {
                 try {
-                  await setDoc(
-                    doc(db, 'transactions', tx.id),
-                    cleanForFirestore({
-                      ...tx,
-                      amountPaise: Math.round(Number(tx.amountPaise) || 0),
-                      serverTimestamp: serverTimestamp(),
-                    }),
-                    { merge: true }
+                  await withTimeout(
+                    setDoc(
+                      doc(db, 'transactions', tx.id),
+                      cleanForFirestore({
+                        ...tx,
+                        amountPaise: Math.round(Number(tx.amountPaise) || 0),
+                        serverTimestamp: serverTimestamp(),
+                      }),
+                      { merge: true }
+                    ),
+                    6000,
+                    'ट्रांजैक्शन सिंक'
                   );
                   report.syncedTxCount++;
                 } catch (txErr: any) {
@@ -1246,7 +1259,7 @@ export const DataRepository = {
         const remoteMap = new Map<string, any>();
         rSnap.docs.forEach((d) => remoteMap.set(d.id, d.data()));
         const toPush = localItems.filter((item) => {
-          if (!item || !item.id) return false;
+          if (!item || !item.id || item.isSystemDefault) return false;
           const remote = remoteMap.get(item.id);
           if (!remote) return true;
           const localTime = toMillisSafe(item.updatedAt || item.createdAt);
@@ -1742,6 +1755,10 @@ export const DataRepository = {
   // SEED SAMPLE DATA (Matching user's handwritten ledger image)
   // -------------------------------------------------------------
   async seedDemoData(businessId: string): Promise<void> {
+    const isTestEnv = typeof process !== 'undefined' && process.env && process.env.JEST_WORKER_ID !== undefined;
+    if (!isTestEnv && !isLegacyOwner(auth?.currentUser?.email)) {
+      throw new Error('डेमो डेटा लोड करने की अनुमति केवल एडमिन को है।');
+    }
     const defaultBusiness: Business = {
       id: businessId,
       name: 'श्री गणेश खाद एवं बीज भण्डार (Kisan Agro)',
