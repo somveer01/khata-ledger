@@ -3391,6 +3391,7 @@ export const DataRepository = {
     creditSalesPaise: number;
     totalDaySalesPaise: number;
     totalDayCollectionsPaise: number;
+    totalDiscountPaise: number;
     existingClosing: DailyCashClosing | null;
     isAutoLocked: boolean;
     dayTransactions: DayTransactionItem[];
@@ -3425,6 +3426,7 @@ export const DataRepository = {
     let upiSalesPaise = 0;
     let upiRecoveriesPaise = 0;
     let creditSalesPaise = 0;
+    let totalDiscountPaise = 0;
 
     const dayTransactions: DayTransactionItem[] = [];
 
@@ -3436,6 +3438,7 @@ export const DataRepository = {
     >();
 
     for (const t of txs) {
+      if (t.isReversed) continue;
       const tDate = t.date ? t.date.split('T')[0] : '';
       if (tDate !== targetDate) continue;
 
@@ -3508,6 +3511,7 @@ export const DataRepository = {
           }
         }
       } else if (t.type === 'PAYMENT') {
+        totalDiscountPaise += Math.round(t.discountPaise || 0);
         // Skip payments recorded at the exact time of sale (already accounted for via receivedAmountPaise above)
         if (
           (t.referenceNumber && t.referenceNumber.startsWith('tx_') && !t.referenceNumber.startsWith('tx_pay_')) ||
@@ -3694,6 +3698,7 @@ export const DataRepository = {
       creditSalesPaise,
       totalDaySalesPaise,
       totalDayCollectionsPaise,
+      totalDiscountPaise,
       existingClosing,
       isAutoLocked: past9PM || Boolean(existingClosing?.isLocked),
       dayTransactions,

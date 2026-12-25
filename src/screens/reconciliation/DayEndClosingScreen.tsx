@@ -69,6 +69,7 @@ export const DayEndClosingScreen: React.FC = () => {
     creditSalesPaise: number;
     totalDaySalesPaise: number;
     totalDayCollectionsPaise: number;
+    totalDiscountPaise: number;
     existingClosing: DailyCashClosing | null;
     isAutoLocked: boolean;
     dayTransactions: DayTransactionItem[];
@@ -85,6 +86,7 @@ export const DayEndClosingScreen: React.FC = () => {
     creditSalesPaise: 0,
     totalDaySalesPaise: 0,
     totalDayCollectionsPaise: 0,
+    totalDiscountPaise: 0,
     existingClosing: null,
     isAutoLocked: false,
     dayTransactions: [],
@@ -1032,6 +1034,16 @@ _दैनिक क्लोज़िंग Khata-Book ऐप द्वार�
               </Text>
             </View>
           </View>
+          {summary.totalDiscountPaise > 0 && (
+            <View style={{ marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#E2E8F0', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#B45309' }}>
+                {language === 'hi' ? '🏷️ आज दी गई कुल छूट (गैर-नकद):' : '🏷️ Total Discount Given (Non-Cash):'}
+              </Text>
+              <Text style={{ fontSize: 14, fontWeight: '800', color: '#B45309' }}>
+                {formatCurrency(summary.totalDiscountPaise)}
+              </Text>
+            </View>
+          )}
         </Card>
 
         {/* 6. Closing Actions */}

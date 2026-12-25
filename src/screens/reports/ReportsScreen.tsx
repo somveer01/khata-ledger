@@ -65,6 +65,7 @@ export const ReportsScreen: React.FC = () => {
     txs: Transaction[];
     creditTotal: number;
     paymentTotal: number;
+    discountTotal: number;
     previousBalancePaise: number;
     finalClosingDuePaise: number;
   } | null>(null);
@@ -98,6 +99,14 @@ export const ReportsScreen: React.FC = () => {
     return map;
   }, [customers]);
 
+  const getTxNetEffectPaise = (tx: Transaction): number => {
+    if (tx.type === 'CREDIT_SALE') return tx.amountPaise;
+    if (tx.type === 'PAYMENT') return -(tx.amountPaise + (tx.discountPaise || 0));
+    if (tx.type === 'ADJUSTMENT') return tx.amountPaise;
+    if (tx.type === 'REVERSAL') return -tx.amountPaise;
+    return 0;
+  };
+
   const periodStats = useMemo(() => {
     const filtered = transactions
       .filter((tx) => !tx.isReversed)
@@ -108,13 +117,17 @@ export const ReportsScreen: React.FC = () => {
 
     let creditTotal = 0;
     let paymentTotal = 0;
+    let discountTotal = 0;
+    let netDiff = 0;
 
     for (const tx of filtered) {
       if (tx.type === 'CREDIT_SALE') {
         creditTotal += tx.amountPaise;
       } else if (tx.type === 'PAYMENT') {
         paymentTotal += tx.amountPaise;
+        discountTotal += tx.discountPaise || 0;
       }
+      netDiff += getTxNetEffectPaise(tx);
     }
 
     const sorted = [...filtered].sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
@@ -123,7 +136,8 @@ export const ReportsScreen: React.FC = () => {
       txCount: sorted.length,
       creditTotal,
       paymentTotal,
-      netDiff: creditTotal - paymentTotal,
+      discountTotal,
+      netDiff,
       filteredTxs: sorted,
     };
   }, [transactions, fromDate, toDate]);
@@ -135,6 +149,8 @@ export const ReportsScreen: React.FC = () => {
       txs: Transaction[];
       creditTotal: number;
       paymentTotal: number;
+      discountTotal: number;
+      netChange: number;
       previousBalancePaise: number;
       finalClosingDuePaise: number;
     }>();
@@ -144,15 +160,11 @@ export const ReportsScreen: React.FC = () => {
       if (!cust) continue;
 
       if (!custMap.has(tx.customerId)) {
-        // Calculate this customer's previous balance before fromDate
+        // Calculate this customer's previous balance before fromDate (including discounts & adjustments)
         const prevTxs = transactions.filter(
           (t) => t.customerId === cust.id && !t.isReversed && t.date.substring(0, 10) < fromDate
         );
-        const netPrevTxs = prevTxs.reduce((sum, t) => {
-          if (t.type === 'CREDIT_SALE') return sum + t.amountPaise;
-          if (t.type === 'PAYMENT') return sum - t.amountPaise;
-          return sum;
-        }, 0);
+        const netPrevTxs = prevTxs.reduce((sum, t) => sum + getTxNetEffectPaise(t), 0);
         const prevBal = Math.max(0, (cust.openingBalancePaise || 0) + netPrevTxs);
 
         custMap.set(tx.customerId, {
@@ -160,6 +172,8 @@ export const ReportsScreen: React.FC = () => {
           txs: [],
           creditTotal: 0,
           paymentTotal: 0,
+          discountTotal: 0,
+          netChange: 0,
           previousBalancePaise: prevBal,
           finalClosingDuePaise: prevBal,
         });
@@ -168,8 +182,12 @@ export const ReportsScreen: React.FC = () => {
       const entry = custMap.get(tx.customerId)!;
       entry.txs.push(tx);
       if (tx.type === 'CREDIT_SALE') entry.creditTotal += tx.amountPaise;
-      else if (tx.type === 'PAYMENT') entry.paymentTotal += tx.amountPaise;
-      entry.finalClosingDuePaise = entry.previousBalancePaise + (entry.creditTotal - entry.paymentTotal);
+      else if (tx.type === 'PAYMENT') {
+        entry.paymentTotal += tx.amountPaise;
+        entry.discountTotal += tx.discountPaise || 0;
+      }
+      entry.netChange += getTxNetEffectPaise(tx);
+      entry.finalClosingDuePaise = entry.previousBalancePaise + entry.netChange;
     }
 
     return Array.from(custMap.values()).sort((a, b) => b.creditTotal - a.creditTotal);
@@ -371,14 +389,10 @@ export const ReportsScreen: React.FC = () => {
 
     const netTxsBeforeDatePaise = transactions
       .filter((tx) => !tx.isReversed && tx.date.substring(0, 10) < fromDate)
-      .reduce((sum, tx) => {
-        if (tx.type === 'CREDIT_SALE') return sum + tx.amountPaise;
-        if (tx.type === 'PAYMENT') return sum - tx.amountPaise;
-        return sum;
-      }, 0);
+      .reduce((sum, tx) => sum + getTxNetEffectPaise(tx), 0);
 
     const previousBalancePaise = Math.max(0, totalOpeningBalancePaise + netTxsBeforeDatePaise);
-    const finalClosingDuePaise = previousBalancePaise + (periodStats.creditTotal - periodStats.paymentTotal);
+    const finalClosingDuePaise = previousBalancePaise + periodStats.netDiff;
 
     const periodStr =
       fromDate === toDate
@@ -417,6 +431,7 @@ export const ReportsScreen: React.FC = () => {
           `─────────────────────\n` +
           `➕ कुल नया उधार: *+ ${formatCurrency(periodStats.creditTotal)}*\n` +
           `➖ कुल प्राप्त जमा: *- ${formatCurrency(periodStats.paymentTotal)}*\n` +
+          (periodStats.discountTotal > 0 ? `🏷️ कुल छूट (Discount): *- ${formatCurrency(periodStats.discountTotal)}*\n` : '') +
           `═════════════════════\n` +
           `⭐ *कुल अंतिम बकाया: ${formatCurrency(finalClosingDuePaise)}*\n` +
           `_अक्षरों में: ${amountInWords(finalClosingDuePaise)}_\n` +
@@ -432,6 +447,7 @@ export const ReportsScreen: React.FC = () => {
           `─────────────────────\n` +
           `➕ Total New Udhaar (+): *+ ${formatCurrency(periodStats.creditTotal)}*\n` +
           `➖ Total Received Jama (-): *- ${formatCurrency(periodStats.paymentTotal)}*\n` +
+          (periodStats.discountTotal > 0 ? `🏷️ Total Discount (-): *- ${formatCurrency(periodStats.discountTotal)}*\n` : '') +
           `═════════════════════\n` +
           `⭐ *Net Closing Due: ${formatCurrency(finalClosingDuePaise)}*\n` +
           `_In Words: ${amountInWords(finalClosingDuePaise)}_\n` +
@@ -1684,6 +1700,16 @@ export const ReportsScreen: React.FC = () => {
                     - {formatCurrency(selectedCustBill?.paymentTotal || 0)}
                   </Text>
                 </View>
+                {(selectedCustBill?.discountTotal || 0) > 0 && (
+                  <View style={styles.billTotalRow}>
+                    <Text style={styles.billTotalLabel}>
+                      🏷️ {language === 'hi' ? 'आज की छूट (Discount):' : 'Discount Given:'}
+                    </Text>
+                    <Text style={[styles.billTotalVal, { color: '#B45309' }]}>
+                      - {formatCurrency(selectedCustBill?.discountTotal || 0)}
+                    </Text>
+                  </View>
+                )}
 
                 <View style={styles.billGrandTotalDivider} />
 
