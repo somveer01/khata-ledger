@@ -1039,11 +1039,11 @@ _दैनिक क्लोज़िंग Khata-Book ऐप द्वार�
             </View>
 
             <View style={styles.metricCell}>
-              <Text style={styles.metricCellLabel}>{language === 'hi' ? 'आज की नई उधारी:' : 'Credit Given:'}</Text>
+              <Text style={styles.metricCellLabel}>{language === 'hi' ? 'आज की उधार बिक्री:' : 'Credit Sales:'}</Text>
               <Text style={[styles.metricCellVal, { color: '#B45309' }]}>
                 {formatCurrency(summary.creditSalesPaise)}
               </Text>
-              <Text style={styles.metricCellSub}>{language === 'hi' ? 'किसानों के खाते में बाकी' : 'Added to Khata'}</Text>
+              <Text style={styles.metricCellSub}>{language === 'hi' ? 'आज का उधार में बिका माल' : 'Goods sold on credit today'}</Text>
             </View>
 
             <View style={styles.metricCell}>
