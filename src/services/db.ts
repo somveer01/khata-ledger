@@ -3392,6 +3392,7 @@ export const DataRepository = {
     totalDaySalesPaise: number;
     totalDayCollectionsPaise: number;
     totalDiscountPaise: number;
+    netCreditAddedTodayPaise: number;
     existingClosing: DailyCashClosing | null;
     isAutoLocked: boolean;
     dayTransactions: DayTransactionItem[];
@@ -3631,6 +3632,41 @@ export const DataRepository = {
     const totalDaySalesPaise = cashSalesPaise + upiSalesPaise + creditSalesPaise;
     const totalDayCollectionsPaise = cashSalesPaise + upiSalesPaise + cashRecoveriesPaise + upiRecoveriesPaise;
 
+    // Chronological per-customer Net Udhaar Added Today:
+    // Payments/discounts BEFORE today's credit pay off old dues (credit stays 0);
+    // only payments/discounts AFTER today's credit reduce today's new credit.
+    const custTodayTxMap = new Map<string, Transaction[]>();
+    for (const t of txs) {
+      if (t.isReversed) continue;
+      const tDate = t.date ? t.date.split('T')[0] : '';
+      if (tDate !== targetDate) continue;
+      if (t.type !== 'CREDIT_SALE' && t.type !== 'PAYMENT') continue;
+      if (
+        t.type === 'PAYMENT' &&
+        ((t.referenceNumber && t.referenceNumber.startsWith('tx_') && !t.referenceNumber.startsWith('tx_pay_')) ||
+          (t.idempotencyKey && t.idempotencyKey.startsWith('idemp_pay_sale_')))
+      ) {
+        continue;
+      }
+      const arr = custTodayTxMap.get(t.customerId) || [];
+      arr.push(t);
+      custTodayTxMap.set(t.customerId, arr);
+    }
+    let netCreditAddedTodayPaise = 0;
+    for (const custTxs of custTodayTxMap.values()) {
+      custTxs.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || '') || a.id.localeCompare(b.id));
+      let custRunningCredit = 0;
+      for (const t of custTxs) {
+        if (t.type === 'CREDIT_SALE') {
+          custRunningCredit += Math.max(0, (t.amountPaise || 0) - (t.receivedAmountPaise || 0));
+        } else if (t.type === 'PAYMENT') {
+          const settled = (t.amountPaise || 0) + (t.discountPaise || 0);
+          custRunningCredit = Math.max(0, custRunningCredit - settled);
+        }
+      }
+      netCreditAddedTodayPaise += custRunningCredit;
+    }
+
     // 2. AUTO-LOCK AT 9:00 PM (21:00 IST):
     // Automatically close day and lock cash drawer at 9:00 PM or for any past date
     const past9PM = isDayPast9PM(targetDate);
@@ -3699,6 +3735,7 @@ export const DataRepository = {
       totalDaySalesPaise,
       totalDayCollectionsPaise,
       totalDiscountPaise,
+      netCreditAddedTodayPaise,
       existingClosing,
       isAutoLocked: past9PM || Boolean(existingClosing?.isLocked),
       dayTransactions,

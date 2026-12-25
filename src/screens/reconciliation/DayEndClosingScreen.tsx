@@ -70,6 +70,7 @@ export const DayEndClosingScreen: React.FC = () => {
     totalDaySalesPaise: number;
     totalDayCollectionsPaise: number;
     totalDiscountPaise: number;
+    netCreditAddedTodayPaise: number;
     existingClosing: DailyCashClosing | null;
     isAutoLocked: boolean;
     dayTransactions: DayTransactionItem[];
@@ -87,6 +88,7 @@ export const DayEndClosingScreen: React.FC = () => {
     totalDaySalesPaise: 0,
     totalDayCollectionsPaise: 0,
     totalDiscountPaise: 0,
+    netCreditAddedTodayPaise: 0,
     existingClosing: null,
     isAutoLocked: false,
     dayTransactions: [],
@@ -94,6 +96,7 @@ export const DayEndClosingScreen: React.FC = () => {
 
   // Locked Status: Auto-locked at 9:00 PM or explicitly closed by retailer
   const isLocked = Boolean(summary.existingClosing?.isLocked || summary.isAutoLocked);
+  const [showDenomCounter, setShowDenomCounter] = useState(false);
 
   // Manual Overrides / Inputs
   const [customOpeningCash, setCustomOpeningCash] = useState<string>('0');
@@ -782,27 +785,58 @@ _दैनिक क्लोज़िंग Khata-Book ऐप द्वार�
         {/* 2. Indian Currency Denominations Counter */}
         <Card style={styles.card}>
           <View style={styles.cardHeaderRow}>
-            <Text style={styles.cardTitle}>
-              🔢 {language === 'hi' ? 'गल्ला नोट कैलकुलेटर (Physical Count)' : 'Cash Counter'}
-            </Text>
-            {!isLocked && (
+            <TouchableOpacity
+              onPress={() => setShowDenomCounter((prev) => !prev)}
+              activeOpacity={0.7}
+              style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}
+            >
+              <Ionicons
+                name={showDenomCounter ? 'remove-circle' : 'add-circle'}
+                size={22}
+                color={Colors.primary}
+              />
+              <Text style={[styles.cardTitle, { marginBottom: 0 }]}>
+                🔢 {language === 'hi' ? 'गल्ला नोट कैलकुलेटर' : 'Cash Counter'}
+              </Text>
+            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              {showDenomCounter && !isLocked && (
+                <TouchableOpacity
+                  onPress={() => {
+                    setN500('');
+                    setN200('');
+                    setN100('');
+                    setN50('');
+                    setN20('');
+                    setN10('');
+                    setCoinsRupees('');
+                  }}
+                  style={styles.clearBtn}
+                >
+                  <Text style={styles.clearBtnText}>{language === 'hi' ? 'रीसेट' : 'Clear'}</Text>
+                </TouchableOpacity>
+              )}
               <TouchableOpacity
-                onPress={() => {
-                  setN500('');
-                  setN200('');
-                  setN100('');
-                  setN50('');
-                  setN20('');
-                  setN10('');
-                  setCoinsRupees('');
-                }}
-                style={styles.clearBtn}
+                onPress={() => setShowDenomCounter((prev) => !prev)}
+                style={[styles.clearBtn, { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE', borderWidth: 1 }]}
               >
-                <Text style={styles.clearBtnText}>{language === 'hi' ? 'रीसेट' : 'Clear'}</Text>
+                <Text style={[styles.clearBtnText, { color: Colors.primary, fontWeight: '800' }]}>
+                  {showDenomCounter ? '−' : '+'}
+                </Text>
               </TouchableOpacity>
-            )}
+            </View>
           </View>
 
+          {!showDenomCounter ? (
+            physicalTotalPaise > 0 ? (
+              <Text style={{ fontSize: 12, color: '#475569', marginTop: 6, fontWeight: '600' }}>
+                {language === 'hi'
+                  ? `गिने गए नोट: ${formatCurrency(physicalTotalPaise)} (बदलने के लिए + दबाएं)`
+                  : `Counted Cash: ${formatCurrency(physicalTotalPaise)} (Tap + to edit)`}
+              </Text>
+            ) : null
+          ) : (
+          <>
           {/* Denomination Grid */}
           <View style={styles.denomTable}>
             {[
@@ -915,6 +949,8 @@ _दैनिक क्लोज़िंग Khata-Book ऐप द्वार�
               </View>
             )}
           </View>
+          </>
+          )}
         </Card>
 
         {/* 3. Daily Petty Expenses Section */}
@@ -1033,41 +1069,31 @@ _दैनिक क्लोज़िंग Khata-Book ऐप द्वार�
                   : `Cash: ${formatCurrency(summary.cashSalesPaise + summary.cashRecoveriesPaise)} • UPI: ${formatCurrency(summary.upiSalesPaise + summary.upiRecoveriesPaise)}`}
               </Text>
             </View>
-          </View>
-          {summary.totalDiscountPaise > 0 && (
-            <View style={{ marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#E2E8F0', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={{ fontSize: 12, fontWeight: '700', color: '#B45309' }}>
-                {language === 'hi' ? '🏷️ आज दी गई कुल छूट (गैर-नकद):' : '🏷️ Total Discount Given (Non-Cash):'}
+
+            <View style={styles.metricCell}>
+              <Text style={styles.metricCellLabel}>
+                {language === 'hi' ? '🏷️ आज की कुल छूट:' : '🏷️ Total Discount:'}
               </Text>
-              <Text style={{ fontSize: 14, fontWeight: '800', color: '#B45309' }}>
+              <Text style={[styles.metricCellVal, { color: '#B45309' }]}>
                 {formatCurrency(summary.totalDiscountPaise)}
               </Text>
+              <Text style={styles.metricCellSub}>
+                {language === 'hi' ? 'गैर-नकद छूट (गल्ले में नहीं)' : 'Non-cash concession'}
+              </Text>
             </View>
-          )}
-          {(() => {
-            const recoveryTotal = summary.cashRecoveriesPaise + summary.upiRecoveriesPaise;
-            const netUdhaarChange = summary.creditSalesPaise - recoveryTotal - summary.totalDiscountPaise;
-            const isIncrease = netUdhaarChange > 0;
-            const netColor = netUdhaarChange === 0 ? '#334155' : isIncrease ? '#DC2626' : '#16A34A';
-            const prefix = netUdhaarChange > 0 ? '+' : netUdhaarChange < 0 ? '-' : '';
-            return (
-              <View style={{ marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#E2E8F0' }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#1E293B' }}>
-                    {language === 'hi' ? '📊 आज उधारी में शुद्ध बदलाव (Net):' : '📊 Net Udhaar Change Today:'}
-                  </Text>
-                  <Text style={{ fontSize: 14, fontWeight: '800', color: netColor }}>
-                    {prefix}{formatCurrency(Math.abs(netUdhaarChange))}
-                  </Text>
-                </View>
-                <Text style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>
-                  {language === 'hi'
-                    ? `नया उधार (${formatCurrency(summary.creditSalesPaise)}) − वसूली (${formatCurrency(recoveryTotal)}) − छूट (${formatCurrency(summary.totalDiscountPaise)})`
-                    : `New Udhaar (${formatCurrency(summary.creditSalesPaise)}) − Recovery (${formatCurrency(recoveryTotal)}) − Discount (${formatCurrency(summary.totalDiscountPaise)})`}
-                </Text>
-              </View>
-            );
-          })()}
+
+            <View style={styles.metricCell}>
+              <Text style={styles.metricCellLabel}>
+                {language === 'hi' ? '📊 आज की शुद्ध उधारी:' : '📊 Net Udhaar Today:'}
+              </Text>
+              <Text style={[styles.metricCellVal, { color: '#DC2626' }]}>
+                {formatCurrency(summary.netCreditAddedTodayPaise)}
+              </Text>
+              <Text style={styles.metricCellSub}>
+                {language === 'hi' ? 'उधार के बाद जमा व छूट घटाकर' : 'Credit after subsequent payments'}
+              </Text>
+            </View>
+          </View>
         </Card>
 
         {/* 6. Closing Actions */}
