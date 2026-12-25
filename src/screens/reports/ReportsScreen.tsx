@@ -7,7 +7,10 @@ import {
   TouchableOpacity,
   Alert,
   Modal,
+  Platform,
 } from 'react-native';
+import { Paths, File } from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { Header } from '../../components/Header';
 import { Card } from '../../components/Card';
@@ -41,6 +44,7 @@ export const ReportsScreen: React.FC = () => {
   const [villages, setVillages] = useState<VillageSummary[]>([]);
   const [exporting, setExporting] = useState(false);
   const [exportingDateRange, setExportingDateRange] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
 
   // Active Report Tab: 'DUE_REPORT' | 'TRANSACTIONS' | 'VILLAGE_REPORT'
   type ReportTab = 'DUE_REPORT' | 'TRANSACTIONS' | 'VILLAGE_REPORT';
@@ -376,6 +380,163 @@ export const ReportsScreen: React.FC = () => {
       }
     } finally {
       setTimeout(() => setExportingDateRange(false), 700);
+    }
+  };
+
+  const handleExportCustomerExcel = async () => {
+    if (!business || exportingExcel) return;
+    if (customerPeriodBreakdown.length === 0) {
+      Alert.alert(
+        t('error', language),
+        language === 'hi' ? 'चुनी हुई तारीख में कोई लेन-देन नहीं मिला।' : 'No transactions found in the selected date range.'
+      );
+      return;
+    }
+
+    setExportingExcel(true);
+    try {
+      const csvCell = (val: string | number) => {
+        const s = String(val ?? '');
+        if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+          return `"${s.replace(/"/g, '""')}"`;
+        }
+        return s;
+      };
+
+      const headers = language === 'hi'
+        ? [
+            'क्र.सं.',
+            'दिनांक',
+            'ग्राहक का नाम',
+            'गाँव',
+            'प्रकार',
+            'विवरण',
+            'बिक्री (₹)',
+            'पेमेंट (₹)',
+            'छूट (₹)',
+            'रनिंग बिक्री टोटल (₹)',
+            'रनिंग पेमेंट टोटल (₹)',
+          ]
+        : [
+            'Sr No',
+            'Date',
+            'Customer Name',
+            'Village',
+            'Type',
+            'Description',
+            'Sale (₹)',
+            'Payment (₹)',
+            'Discount (₹)',
+            'Running Sale Total (₹)',
+            'Running Payment Total (₹)',
+          ];
+
+      const rows: string[] = [headers.map(csvCell).join(',')];
+      let srNo = 0;
+      let runningSalePaise = 0;
+      let runningPaymentPaise = 0;
+      let runningDiscountPaise = 0;
+
+      const typeOrder = (type: Transaction['type']) => {
+        if (type === 'CREDIT_SALE') return 0;
+        if (type === 'PAYMENT') return 1;
+        return 2;
+      };
+
+      for (const item of customerPeriodBreakdown) {
+        const sortedTxs = [...item.txs].sort((a, b) => {
+          const orderDiff = typeOrder(a.type) - typeOrder(b.type);
+          if (orderDiff !== 0) return orderDiff;
+          return (a.date + (a.createdAt || '')).localeCompare(b.date + (b.createdAt || ''));
+        });
+
+        for (const tx of sortedTxs) {
+          srNo++;
+          const isSale = tx.type === 'CREDIT_SALE';
+          const isPay = tx.type === 'PAYMENT';
+          const saleAmt = isSale ? tx.amountPaise : 0;
+          const payAmt = isPay ? tx.amountPaise : 0;
+          const discAmt = isPay ? (tx.discountPaise || 0) : 0;
+
+          runningSalePaise += saleAmt;
+          runningPaymentPaise += payAmt;
+          runningDiscountPaise += discAmt;
+
+          const typeLabel = isSale
+            ? (language === 'hi' ? 'बिक्री' : 'Sale')
+            : isPay
+            ? (language === 'hi' ? 'पेमेंट' : 'Payment')
+            : tx.type;
+
+          rows.push(
+            [
+              srNo,
+              tx.date ? tx.date.substring(0, 10) : '',
+              item.customer.name || '',
+              item.customer.villageName || '',
+              typeLabel,
+              tx.description || '',
+              toRupees(saleAmt).toFixed(2),
+              toRupees(payAmt).toFixed(2),
+              toRupees(discAmt).toFixed(2),
+              toRupees(runningSalePaise).toFixed(2),
+              toRupees(runningPaymentPaise).toFixed(2),
+            ]
+              .map(csvCell)
+              .join(',')
+          );
+        }
+      }
+
+      // Grand Total verification row
+      rows.push(
+        [
+          '',
+          '',
+          language === 'hi' ? 'कुल योग (Grand Total)' : 'Grand Total',
+          '',
+          '',
+          `${fromDate} to ${toDate}`,
+          toRupees(runningSalePaise).toFixed(2),
+          toRupees(runningPaymentPaise).toFixed(2),
+          toRupees(runningDiscountPaise).toFixed(2),
+          toRupees(runningSalePaise).toFixed(2),
+          toRupees(runningPaymentPaise).toFixed(2),
+        ]
+          .map(csvCell)
+          .join(',')
+      );
+
+      const csvContent = '\uFEFF' + rows.join('\n');
+      const fileName = `khata-customer-report-${fromDate}-to-${toDate}.csv`;
+
+      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.setAttribute('download', fileName);
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+      } else {
+        const outFile = new File(Paths.cache, fileName);
+        outFile.write(csvContent);
+        const fileUri = outFile.uri;
+        if (await Sharing.isAvailableAsync()) {
+          await Sharing.shareAsync(fileUri, {
+            mimeType: 'text/csv',
+            dialogTitle: language === 'hi' ? 'Excel रिपोर्ट शेयर/सेव करें' : 'Share/Save Excel Report',
+          });
+        } else {
+          Alert.alert(t('success', language), fileUri);
+        }
+      }
+    } catch (err: any) {
+      Alert.alert(t('error', language), err?.message || 'Excel export failed');
+    } finally {
+      setExportingExcel(false);
     }
   };
 
@@ -973,8 +1134,31 @@ export const ReportsScreen: React.FC = () => {
                   </Text>
                 </View>
 
-                {/* View Mode Toggle (Customer-wise vs All Entries) */}
-                <View style={styles.viewModeToggleRow}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <TouchableOpacity
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 4,
+                      paddingHorizontal: 8,
+                      paddingVertical: 5,
+                      borderRadius: 8,
+                      backgroundColor: '#ECFDF5',
+                      borderWidth: 1,
+                      borderColor: '#A7F3D0',
+                    }}
+                    onPress={handleExportCustomerExcel}
+                    disabled={exportingExcel}
+                    activeOpacity={0.8}
+                  >
+                    <Ionicons name="document-text-outline" size={13} color="#059669" />
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#059669' }}>
+                      {exportingExcel ? '...' : 'Excel'}
+                    </Text>
+                  </TouchableOpacity>
+
+                  {/* View Mode Toggle (Customer-wise vs All Entries) */}
+                  <View style={styles.viewModeToggleRow}>
                   <TouchableOpacity
                     style={[styles.viewModeBtn, txViewMode === 'BY_CUSTOMER' && styles.viewModeBtnActive]}
                     onPress={() => setTxViewMode('BY_CUSTOMER')}
@@ -1014,6 +1198,7 @@ export const ReportsScreen: React.FC = () => {
                       {language === 'hi' ? 'प्रविष्टियाँ' : 'Entries'}
                     </Text>
                   </TouchableOpacity>
+                </View>
                 </View>
               </View>
 
