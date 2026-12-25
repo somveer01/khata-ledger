@@ -1027,17 +1027,25 @@ _दैनिक क्लोज़िंग Khata-Book ऐप द्वार�
             📊 {language === 'hi' ? 'आज का सम्पूर्ण व्यापार (Day Totals)' : 'Total Day Turnover'}
           </Text>
 
-          <View style={[styles.metricCell, { width: '100%', marginBottom: 8 }]}>
-            <Text style={styles.metricCellLabel}>{language === 'hi' ? 'कुल बिक्री (Turnover):' : 'Total Sales:'}</Text>
-            <Text style={[styles.metricCellVal, { color: Colors.primary }]}>
-              {formatCurrency(summary.totalDaySalesPaise)}
-            </Text>
-            <Text style={styles.metricCellSub}>
-              नकद: {formatCurrency(summary.cashSalesPaise)} • UPI: {formatCurrency(summary.upiSalesPaise)} • उधारी: {formatCurrency(summary.creditSalesPaise)}
-            </Text>
-          </View>
-
           <View style={styles.metricsGrid}>
+            <View style={styles.metricCell}>
+              <Text style={styles.metricCellLabel}>{language === 'hi' ? 'कुल बिक्री (Turnover):' : 'Total Sales:'}</Text>
+              <Text style={[styles.metricCellVal, { color: Colors.primary }]}>
+                {formatCurrency(summary.totalDaySalesPaise)}
+              </Text>
+              <Text style={styles.metricCellSub}>
+                नकद: {formatCurrency(summary.cashSalesPaise)} • UPI: {formatCurrency(summary.upiSalesPaise)} • उधारी: {formatCurrency(summary.creditSalesPaise)}
+              </Text>
+            </View>
+
+            <View style={styles.metricCell}>
+              <Text style={styles.metricCellLabel}>{language === 'hi' ? 'आज की नई उधारी:' : 'Credit Given:'}</Text>
+              <Text style={[styles.metricCellVal, { color: '#B45309' }]}>
+                {formatCurrency(summary.creditSalesPaise)}
+              </Text>
+              <Text style={styles.metricCellSub}>{language === 'hi' ? 'किसानों के खाते में बाकी' : 'Added to Khata'}</Text>
+            </View>
+
             <View style={styles.metricCell}>
               <Text style={styles.metricCellLabel}>{language === 'hi' ? 'ऑनलाइन / UPI आवक:' : 'Total UPI/Online:'}</Text>
               <Text style={[styles.metricCellVal, { color: '#7C3AED' }]}>
