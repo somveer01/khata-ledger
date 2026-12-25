@@ -1044,6 +1044,30 @@ _दैनिक क्लोज़िंग Khata-Book ऐप द्वार�
               </Text>
             </View>
           )}
+          {(() => {
+            const recoveryTotal = summary.cashRecoveriesPaise + summary.upiRecoveriesPaise;
+            const netUdhaarChange = summary.creditSalesPaise - recoveryTotal - summary.totalDiscountPaise;
+            const isIncrease = netUdhaarChange > 0;
+            const netColor = netUdhaarChange === 0 ? '#334155' : isIncrease ? '#DC2626' : '#16A34A';
+            const prefix = netUdhaarChange > 0 ? '+' : netUdhaarChange < 0 ? '-' : '';
+            return (
+              <View style={{ marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#E2E8F0' }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#1E293B' }}>
+                    {language === 'hi' ? '📊 आज उधारी में शुद्ध बदलाव (Net):' : '📊 Net Udhaar Change Today:'}
+                  </Text>
+                  <Text style={{ fontSize: 14, fontWeight: '800', color: netColor }}>
+                    {prefix}{formatCurrency(Math.abs(netUdhaarChange))}
+                  </Text>
+                </View>
+                <Text style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>
+                  {language === 'hi'
+                    ? `नया उधार (${formatCurrency(summary.creditSalesPaise)}) − वसूली (${formatCurrency(recoveryTotal)}) − छूट (${formatCurrency(summary.totalDiscountPaise)})`
+                    : `New Udhaar (${formatCurrency(summary.creditSalesPaise)}) − Recovery (${formatCurrency(recoveryTotal)}) − Discount (${formatCurrency(summary.totalDiscountPaise)})`}
+                </Text>
+              </View>
+            );
+          })()}
         </Card>
 
         {/* 6. Closing Actions */}
